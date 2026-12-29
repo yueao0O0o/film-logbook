@@ -5,11 +5,11 @@ import sys
 from collections import OrderedDict
 from functools import lru_cache
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QSize, QTimer, QVariantAnimation
+from PySide6.QtCore import QAbstractListModel, QEasingCurve, QModelIndex, QPointF, QRectF, Qt, QSize, QTimer, QVariantAnimation
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QIconEngine, QImageReader, QPainter,
                            QPainterPath, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QComboBox, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QApplication, QComboBox, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QListView, QListWidget,
                                QPushButton, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
 from .stocks import BY_NAME,REMOVED_SUFFIX
 from . import appearance
@@ -129,12 +129,55 @@ def action(text,slot=None,glyph=None,tone=None,color=None):
     return b
 
 
+class ChoiceRows(QStyledItemDelegate):
+    def __init__(self,choice):
+        super().__init__(choice);self.choice=choice
+
+    def sizeHint(self,opt,index):
+        size=super().sizeHint(opt,index)
+        return QSize(size.width()+40,max(32,size.height()+6))
+
+    def paint(self,p,opt,index):
+        c=theme();rect=opt.rect.adjusted(2,1,-2,-1)
+        current=index.row()==self.choice.currentIndex() and index.data()==self.choice.currentText()
+        hot=opt.state & (QStyle.State_Selected|QStyle.State_MouseOver)
+        p.save();p.setRenderHint(QPainter.Antialiasing)
+        if hot or current:rounded(p,QRectF(rect),5,c.hover if hot and not current else c.selected)
+        text=rect.adjusted(9,0,-29,0);decoration=index.data(Qt.DecorationRole)
+        if isinstance(decoration,QIcon) and not decoration.isNull():
+            decoration.paint(p,text.left(),text.center().y()-9,22,18);text.adjust(28,0,0,0)
+        p.setPen(QColor(c.on_selected if current else c.ink));p.setFont(opt.font)
+        p.drawText(text,Qt.AlignVCenter|Qt.AlignLeft,opt.fontMetrics.elidedText(str(index.data() or ""),Qt.ElideRight,text.width()))
+        if current:icon("check","accent",15).paint(p,rect.right()-21,rect.center().y()-7,15,15)
+        p.restore()
+
+
 class Choice(QComboBox):
+    def __init__(self,parent=None):
+        super().__init__(parent);self.setCursor(Qt.PointingHandCursor);self.setMaxVisibleItems(12)
+        view=QListView();view.setUniformItemSizes(True);view.setMouseTracking(True)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);view.setVerticalScrollMode(QListView.ScrollPerPixel)
+        self.setView(view);self.setItemDelegate(ChoiceRows(self))
+
+    def showPopup(self):
+        view=self.view()
+        view.setMinimumWidth(min(self.screen().availableGeometry().width()-18,
+                                 max(self.width(),min(520,view.sizeHintForColumn(0)+24))))
+        super().showPopup();self.update()
+
+    def hidePopup(self):
+        super().hidePopup();self.update()
+
+    def wheelEvent(self,event):
+        if self.view().isVisible():super().wheelEvent(event)
+        else:event.ignore()
+
     def paintEvent(self,event):
         super().paintEvent(event);p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
         x=self.width()-12;y=self.height()/2
-        path=QPainterPath(QPointF(x-3.5,y-1.5));path.lineTo(x,y+2);path.lineTo(x+3.5,y-1.5)
-        p.setPen(QPen(QColor(theme().muted),1.25,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin));p.drawPath(path);p.end()
+        d=-1 if self.view().isVisible() else 1
+        path=QPainterPath(QPointF(x-3.5,y-1.5*d));path.lineTo(x,y+2*d);path.lineTo(x+3.5,y-1.5*d)
+        p.setPen(QPen(QColor(theme().accent if d<0 else theme().muted),1.5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin));p.drawPath(path);p.end()
 
 
 class Tween:
@@ -275,9 +318,9 @@ def stock_icon(model):
     p.end();return QIcon(pix)
 
 
-class Tiles(QListWidget):
-    def __init__(self,kind,pictures):
-        super().__init__();self.kind=kind;self.hover_row=-1;self.last_row=-1;self.mix=1.
+class TileSurface:
+    def setup_tiles(self,kind,pictures):
+        self.kind=kind;self.hover_row=-1;self.last_row=-1;self.mix=1.
         self.setMouseTracking(True);self.viewport().setMouseTracking(True)
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel);self.setHorizontalScrollMode(QListWidget.ScrollPerPixel)
         self.setItemDelegate(TilePainter(self,pictures));self.hover_anim=Tween(self,self.set_mix)
@@ -286,7 +329,7 @@ class Tiles(QListWidget):
     def set_mix(self,t):
         self.mix=t
         for row in (self.last_row,self.hover_row):
-            if 0<=row<self.count():self.viewport().update(self.visualItemRect(self.item(row)))
+            if 0<=row<self.model().rowCount():self.viewport().update(self.visualRect(self.model().index(row,0)))
 
     def hover(self,row):
         if row==self.hover_row:return
@@ -301,6 +344,40 @@ class Tiles(QListWidget):
 
     def set_tile(self,w,h):
         self.tile=QSize(w,h);self.setGridSize(QSize() if self.kind=="strip" else self.tile);self.doItemsLayout()
+
+
+class Tiles(TileSurface,QListWidget):
+    def __init__(self,kind,pictures):
+        super().__init__();self.setup_tiles(kind,pictures)
+
+
+class PhotoRows(QAbstractListModel):
+    """Keep the snapshot rows. Qt requests captions and preview data only for visible cells."""
+    def __init__(self,describe,parent):
+        super().__init__(parent);self.frames=[];self.describe=describe
+
+    def replace(self,frames):
+        self.beginResetModel();self.frames=frames;self.endResetModel()
+
+    def rowCount(self,parent=QModelIndex()):return 0 if parent.isValid() else len(self.frames)
+
+    def data(self,index,role=Qt.DisplayRole):
+        if not index.isValid():return None
+        p=self.frames[index.row()]
+        if role==Qt.UserRole:return p["id"]
+        if role==Qt.DisplayRole:return p["name"]
+        if role==META:return self.describe(p)
+        if role in (Qt.ToolTipRole,Qt.AccessibleTextRole):
+            info=self.describe(p);return "　·　".join(t for t in (p["name"],info.get("status"),info.get("needs")) if t)
+        return None
+
+
+class PhotoTiles(TileSurface,QListView):
+    def __init__(self,kind,pictures,describe):
+        super().__init__();self.source=PhotoRows(describe,self);self.setModel(self.source);self.setup_tiles(kind,pictures)
+
+    def count(self):return len(self.source.frames)
+    def index(self,row):return self.source.index(row,0)
 
 
 class TilePainter(QStyledItemDelegate):

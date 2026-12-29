@@ -69,7 +69,7 @@ class AppearanceTests(unittest.TestCase):
         self.assertTrue(self.items()["日间模式"].isChecked() and self.items()["减少动态效果"].isChecked())
         w.open_gallery(1)
         w.stars.setCurrentIndex(w.stars.findData("high"))
-        w.wall.setCurrentRow(1)
+        w.wall.setCurrentIndex(w.wall.index(1))
         selected = w.ids()
         self.assertEqual(len(selected), 1)
         w.resize(880, 680)  # The gear remains usable in the narrow, icon-only sidebar.

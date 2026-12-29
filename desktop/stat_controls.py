@@ -99,3 +99,16 @@ class ChartSwitch(QWidget):
             if view["metric"]!=spec["metric"]:name="张数饼图"
             tip=f'{panels.CHARTS[key]}：按{panels.DIMENSIONS[view["dimension"]]}看{panels.METRICS[view["metric"]]}'
             b.setText(name);b.setToolTip(tip);b.setAccessibleName(tip);b.setChecked(key==spec["chart"])
+
+
+class UnitSwitch(QWidget):
+    chosen=Signal(str)
+
+    def __init__(self,value):
+        super().__init__();self.setAccessibleName("数量单位");self.buttons={};self.group=QButtonGroup(self)
+        box=QHBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(0)
+        for key,text in (("n","张数"),("rolls","卷数")):
+            b=action(text,lambda k=key:self.chosen.emit(k))
+            b.setProperty("unit",key);b.setCheckable(True);b.setAccessibleName(panels.METRICS[key])
+            b.setToolTip("按"+panels.METRICS[key]+"统计");self.group.addButton(b);box.addWidget(b);self.buttons[key]=b
+            b.setChecked(key==value)

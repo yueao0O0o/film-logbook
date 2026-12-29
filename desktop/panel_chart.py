@@ -1,12 +1,12 @@
-from PySide6.QtCore import QPointF,QRectF,Qt,Signal
+from PySide6.QtCore import QAbstractTableModel,QModelIndex,QPointF,QRectF,Qt,Signal
 from PySide6.QtGui import QColor,QFont,QPainter,QPainterPath,QPen
 from PySide6.QtWidgets import (QAbstractItemView,QFrame,QHBoxLayout,QHeaderView,QScrollArea,
-                               QTableWidget,QTableWidgetItem,QVBoxLayout,QWidget)
+                               QTableView,QVBoxLayout,QWidget)
 from . import panels as model
 from .stat_controls import ChartSwitch,scope_text
 from .stocks import compact_model
 from .appearance import theme
-from .studio import action,label,rounded,stock_icon,textline
+from .studio import Choice,action,label,rounded,stock_icon,textline
 
 
 class GroupChart(QWidget):
@@ -151,35 +151,79 @@ def chart_scroll(chart):
     return scroll
 
 
-class GroupDetails(QTableWidget):
+class DetailData(QAbstractTableModel):
+    names={"label":"分组","n":"张数","rolls":"卷数","rated":"已评","average":"均分","five":"五星","rate":"出片率",
+           "month":"拍摄月份",0:"未评",**{i:f"{i} 星" for i in range(1,6)}}
+    layouts={"quantity":("label","n","rolls"),"score":("label","average","rated",0,1,2,3,4,5,"rate"),
+             "panel":("label","n","rolls","rated","average","five","rate")}
+
+    def __init__(self,kind,parent):
+        super().__init__(parent);self.kind=kind;self.rows=[];self.months=None;self.keys=self.layouts[kind]
+
+    def replace(self,rows,months):
+        self.beginResetModel();self.rows=rows;self.months=months
+        self.keys=self.layouts[self.kind]+(("month",) if months is not None else ());self.endResetModel()
+
+    def rowCount(self,parent=QModelIndex()):return 0 if parent.isValid() else len(self.rows)
+    def columnCount(self,parent=QModelIndex()):return 0 if parent.isValid() else len(self.keys)
+
+    def headerData(self,section,orientation,role):
+        if orientation==Qt.Horizontal and role==Qt.DisplayRole:return self.names[self.keys[section]]
+        return super().headerData(section,orientation,role)
+
+    def data(self,index,role=Qt.DisplayRole):
+        if not index.isValid():return None
+        row=self.rows[index.row()];key=self.keys[index.column()]
+        if role==Qt.DecorationRole and key=="label":return stock_icon(row["icon"])
+        if role==Qt.ToolTipRole and key=="label":return row["label"]
+        if role!=Qt.DisplayRole:return None
+        if key=="label":return row["label"]
+        if key=="month":return self.months[int(row["key"])] or "未确认"
+        if isinstance(key,int):return str(len(row["scores"][key]))
+        return model.format_value(key,row["m"][key])
+
+    def photos_at(self,index):
+        row=self.rows[index.row()];key=self.keys[index.column()]
+        if self.kind=="score":
+            if isinstance(key,int):return row["label"]+" · "+self.names[key],row["scores"][key]
+            if key in ("rated","average") or key=="rate" and row["m"]["denom"]!=row["m"]["n"]:
+                return row["label"]+" · "+self.names[key],[pid for bucket in row["scores"][1:] for pid in bucket]
+        return row["label"],row["ids"]
+
+
+class GroupDetails(QTableView):
     drill=Signal(str,object)
 
-    def __init__(self):
-        super().__init__(0,7);self.rows=[]
-        self.setHorizontalHeaderLabels(["分组","张数","卷数","已评","均分","五星","出片率"])
-        self.setShowGrid(False);self.setAlternatingRowColors(True);self.verticalHeader().hide();self.verticalHeader().setDefaultSectionSize(34)
+    def __init__(self,kind="panel"):
+        super().__init__();self.source=DetailData(kind,self);self.setModel(self.source)
+        self.setShowGrid(False);self.setAlternatingRowColors(True);self.verticalHeader().hide();self.verticalHeader().setDefaultSectionSize(29)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers);self.setSelectionBehavior(QAbstractItemView.SelectRows)
         header=self.horizontalHeader();header.setDefaultAlignment(Qt.AlignLeft|Qt.AlignVCenter)
-        header.setSectionResizeMode(QHeaderView.ResizeToContents);header.setSectionResizeMode(0,QHeaderView.Stretch)
-        self.itemActivated.connect(lambda i:self.drill.emit(self.rows[i.row()]["label"],self.rows[i.row()]["ids"]))
+        header.setSectionResizeMode(QHeaderView.Fixed);header.setSectionResizeMode(0,QHeaderView.Stretch)
+        if kind!="panel":self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.activated.connect(lambda ix:self.drill.emit(*self.source.photos_at(ix)))
 
     def populate(self,rows,months=None):
-        self.rows=rows;self.setRowCount(len(rows))
-        self.setColumnCount(8 if months is not None else 7)
-        if months is not None:self.setHorizontalHeaderItem(7,QTableWidgetItem("拍摄月份"))
-        for i,r in enumerate(rows):
-            m=r["m"];values=[r["label"],m["n"],m["rolls"],m["rated"],model.format_value("average",m["average"]),m["five"],
-                             model.format_value("rate",m["rate"])]
-            if months is not None:values.append(months[int(r["key"])] or "未确认")
-            for j,val in enumerate(values):
-                item=QTableWidgetItem(str(val))
-                if j==0:item.setIcon(stock_icon(r["icon"]));item.setToolTip(str(val))
-                self.setItem(i,j,item)
+        self.source.replace(rows,months);header=self.horizontalHeader();other=0
+        for i,key in enumerate(self.source.keys[1:],1):
+            w=124 if key=="month" else 86 if key=="rate" else 68
+            self.setColumnWidth(i,w);other+=w
+        if self.source.kind!="panel":
+            names=max((self.fontMetrics().horizontalAdvance(r["label"])+44 for r in rows),default=0)
+            self.content_width=max(176,min(350,names))+other+self.verticalScrollBar().sizeHint().width()+4
+            self.setFixedHeight(header.sizeHint().height()+self.verticalHeader().defaultSectionSize()*max(1,min(len(rows),6))+2*self.frameWidth())
+
+    def wheelEvent(self,event):
+        delta=event.pixelDelta() if not event.pixelDelta().isNull() else event.angleDelta()
+        if self.source.kind!="panel" and (abs(delta.x())>abs(delta.y()) or event.modifiers()&Qt.ShiftModifier):
+            event.ignore();return
+        super().wheelEvent(event)
 
 
 class PanelView(QWidget):
     drill=Signal(str,object)
     select_rolls=Signal()
+    select_metric=Signal(str)
 
     def __init__(self):
         super().__init__();self.rows=[];box=QVBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(8)
@@ -187,7 +231,10 @@ class PanelView(QWidget):
         self.summary=label("","subtle");self.summary.setWordWrap(True);scope.addWidget(self.summary,1);box.addLayout(scope)
         frame=QWidget();frame.setObjectName("chartBox");chart_box=QVBoxLayout(frame);chart_box.setContentsMargins(13,10,13,9)
         head=QHBoxLayout();self.title_label=label("","sectionTitle");head.addWidget(self.title_label);head.addStretch()
-        self.switch=ChartSwitch();head.addWidget(self.switch);chart_box.addLayout(head)
+        self.measure=Choice();self.measure.setAccessibleName("面板指标")
+        for key,name in model.METRICS.items():self.measure.addItem(name,key)
+        self.measure.currentIndexChanged.connect(lambda _:self.select_metric.emit(self.measure.currentData()))
+        head.addWidget(self.measure);self.switch=ChartSwitch();head.addWidget(self.switch);chart_box.addLayout(head)
         self.conditions=label("","muted");self.conditions.setWordWrap(True);chart_box.addWidget(self.conditions)
         self.chart=GroupChart();self.chart.drill.connect(self.drill.emit)
         chart_box.addWidget(chart_scroll(self.chart),1);box.addWidget(frame,4)
@@ -196,6 +243,7 @@ class PanelView(QWidget):
 
     def populate(self,panel,rolls,photos,options):
         base=panel["spec"];spec=model.chart_spec(base);key=spec["metric"];dim=spec["dimension"]
+        self.measure.blockSignals(True);self.measure.setCurrentIndex(self.measure.findData(key));self.measure.blockSignals(False)
         self.roll_btn.setText("参与胶卷："+scope_text(base.get("roll_ids")));self.switch.show_spec(base)
         totals,self.rows=model.compute(spec,rolls,photos,*options);self.totals=totals
         self.title_label.setText(f'按{model.DIMENSIONS[dim]}看{model.METRICS[key]}')

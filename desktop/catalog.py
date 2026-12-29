@@ -175,33 +175,42 @@ class Catalog:
                 json.dumps(list(dict.fromkeys(strings(m.get("XMP-dc:Subject")) +
                     strings(m.get("IPTC:Keywords")))), ensure_ascii=False))
 
-    def scan(self, folder):
+    def scan(self, folder, progress=None):
         folder = Path(folder).expanduser().resolve(strict=True)
         files = {p.name: sig(p) for p in sorted(folder.iterdir()) if p.is_file() and p.suffix.lower() in {".jpg",".jpeg"}}
         if not files:
             raise ValueError("请选择直接包含 JPG/JPEG 的胶卷文件夹")
         with self.db() as c:
-            c.execute("INSERT OR IGNORE INTO roll(path,name) VALUES(?,?)",(str(folder),folder.name))
-            rid = c.execute("SELECT id FROM roll WHERE path=?",(str(folder),)).fetchone()[0]
-            old = {r["name"]:r for r in c.execute("SELECT * FROM photo WHERE rid=?",(rid,))}
-            changed = [n for n,v in files.items() if n not in old or v != (old[n]["size"],old[n]["stamp"])
-                       or not self.thumb(old[n]["id"]).is_file()]
+            old = {r["name"]:r for r in c.execute("""SELECT p.id,p.name,p.size,p.stamp FROM photo p
+                     JOIN roll r ON r.id=p.rid WHERE r.path=?""",(str(folder),))}
+        changed = [n for n,v in files.items() if n not in old or v != (old[n]["size"],old[n]["stamp"])
+                   or not self.thumb(old[n]["id"]).is_file()]
+        # Decoding a whole roll may take minutes. Hold no SQLite transaction while doing it.
+        with tempfile.TemporaryDirectory(dir=self.thumbs,prefix=".import-") as td:
+            prepared=[]
             if changed:
                 metadata = {Path(r["SourceFile"]).name:r for r in self.read(folder)}
-                for name in changed:
+                last=0.
+                for i,name in enumerate(changed,1):
                     if name not in metadata:
                         raise ValueError("无法读取：" + name)
                     values = self.from_meta(metadata[name])
+                    preview=Path(td)/str(i);preview.write_bytes(preview_bytes(folder/name))
+                    prepared.append((name,values,preview))
+                    if progress and (time.monotonic()-last>=.15 or i==len(changed)):
+                        progress(i,len(changed));last=time.monotonic()
+            with self.db() as c:
+                c.execute("INSERT OR IGNORE INTO roll(path,name) VALUES(?,?)",(str(folder),folder.name))
+                rid = c.execute("SELECT id FROM roll WHERE path=?",(str(folder),)).fetchone()[0]
+                for name,values,preview in prepared:
                     c.execute("""INSERT INTO photo(rid,name,size,stamp,rating,shot,hier,flat) VALUES(?,?,?,?,?,?,?,?)
                       ON CONFLICT(rid,name) DO UPDATE SET size=excluded.size,stamp=excluded.stamp,
                       rating=excluded.rating,shot=excluded.shot,hier=excluded.hier,flat=excluded.flat""",
                       (rid,name,*files[name],*values))
                     pid = c.execute("SELECT id FROM photo WHERE rid=? AND name=?",(rid,name)).fetchone()[0]
-                    fresh = self.thumb(pid).with_suffix(".tmp")
-                    fresh.write_bytes(preview_bytes(folder/name))
-                    os.replace(fresh,self.thumb(pid))
-            c.execute("UPDATE photo SET listed=0 WHERE rid=?", (rid,))
-            c.executemany("UPDATE photo SET listed=1 WHERE rid=? AND name=?", ((rid,n) for n in files))
+                    os.replace(preview,self.thumb(pid))
+                c.execute("UPDATE photo SET listed=0 WHERE rid=? AND listed=1", (rid,))
+                c.executemany("UPDATE photo SET listed=1 WHERE rid=? AND name=?", ((rid,n) for n in files))
         return rid, len(files), len(changed)
 
     def thumb(self,pid):
@@ -209,6 +218,7 @@ class Catalog:
 
     def snapshot(self):
         with self.db() as c:
+            c.execute("BEGIN")  # Rolls and frames belong to the same committed revision.
             rolls = [dict(r) for r in c.execute("""SELECT r.*,cover.id cover_pid,coalesce(d.model_override,'') model_override,
                 coalesce(d.kind_override,'') kind_override FROM roll r LEFT JOIN roll_display d ON r.id=d.rid
                 LEFT JOIN photo cover ON cover.id=d.cover_pid AND cover.rid=r.id AND cover.listed=1 ORDER BY r.name,r.id""")]

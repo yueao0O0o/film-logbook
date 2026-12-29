@@ -61,12 +61,12 @@ class StudioTests(unittest.TestCase):
 
     def test_missing_queue_deduplicates_and_batch_fills_only_each_frames_gaps(self):
         self.mixed_archive();w=self.w;s=w.sheet
-        ids=lambda:[w.wall.item(i).data(Qt.UserRole) for i in range(w.wall.count())]
+        ids=lambda:[w.wall.index(i).data(Qt.UserRole) for i in range(w.wall.count())]
         groups={None:[2,3,27],"主题":[2,27],"胶片类型":[27],"拍摄相机":[2],"地点":[3],"评分":[2,3]}
         for field,expected in groups.items():
             b=w.missing_buttons[field];press(b);self.assertEqual(ids(),expected)
             self.assertTrue(b.text().endswith(str(len(expected))))
-        press(w.missing_buttons[None]);self.assertIn("主题、拍摄相机、评分",w.wall.item(0).toolTip())
+        press(w.missing_buttons[None]);self.assertIn("主题、拍摄相机、评分",w.wall.index(0).data(Qt.ToolTipRole))
         w.wall.selectAll();press(w.edit_btn);self.assertTrue(s.only_missing.isChecked());self.assertFalse(s.roll_btn.isVisible())
         for field,value in (("主题","街头"),("胶片类型","5219"),("拍摄相机","F2"),("地点","广州")):
             s.inputs[field].setEditText(value)
@@ -97,7 +97,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual((w.byid[27]["missing"],w.counts["dirty"],w.wall.count()),(("主题",),0,0))
         press(s.save);self.assertEqual((w.byid[27]["missing"],w.byid[27]["pending"]),((),["主题|室内"]))
         press(w.missing_buttons["拍摄相机"]);self.assertEqual(w.wall.count(),1)
-        self.assertEqual(w.wall.item(0).data(Qt.UserRole),2)
+        self.assertEqual(w.wall.index(0).data(Qt.UserRole),2)
 
     def test_loupe_can_finish_a_field_and_return_to_the_remaining_queue(self):
         self.mixed_archive();w=self.w;press(w.missing_buttons["地点"])
@@ -108,7 +108,7 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(w.loupe.anchor(3,True).isEmpty());QTest.keyClick(w.loupe,Qt.Key_Escape)
         self.assertFalse(w.loupe.isVisible());self.assertTrue(w.gallery_empty.isVisible())
         press(w.missing_buttons["评分"]);self.assertEqual(w.wall.count(),2)
-        self.assertIn("待写入",w.wall.item(1).toolTip());self.assertIn("待补：评分",w.wall.item(1).toolTip())
+        self.assertIn("待写入",w.wall.index(1).data(Qt.ToolTipRole));self.assertIn("待补：评分",w.wall.index(1).data(Qt.ToolTipRole))
 
     def test_home_covers_stay_stable_when_scrollbar_appears(self):
         with self.lib.db() as db:db.execute("UPDATE photo SET listed=0 WHERE rid=3")
@@ -131,11 +131,11 @@ class StudioTests(unittest.TestCase):
             Image.new("RGB",size,"blue").save(self.lib.thumb(pid))
         w.change_cover(1,2);w.change_cover(None,1);QTest.qWait(60)
         self.assertEqual(w.folders.item(0).data(META)["pid"],2)
-        self.assertEqual(w.faves.item(0).data(Qt.UserRole),1)
-        a,b=(w.faves.visualItemRect(w.faves.item(i)) for i in (0,1))
+        self.assertEqual(w.faves.index(0).data(Qt.UserRole),1)
+        a,b=(w.faves.visualRect(w.faves.index(i)) for i in (0,1))
         self.assertEqual(a.height(),b.height());self.assertLess(a.width(),a.height());self.assertGreater(b.width(),b.height())
         self.lib.stage([1],rating=3);w.reload()
-        self.assertEqual(w.faves.count(),1);self.assertEqual(w.faves.item(0).data(Qt.UserRole),2)
+        self.assertEqual(w.faves.count(),1);self.assertEqual(w.faves.index(0).data(Qt.UserRole),2)
         w.change_cover(None,None);self.assertEqual(w.folders.item(0).data(META)["pid"],2)
 
     def test_custom_line_opens_only_rated_frames_and_keeps_unknown_month_in_detail(self):
@@ -149,52 +149,52 @@ class StudioTests(unittest.TestCase):
         press(w.back_btn);self.assertIs(w.pages.currentWidget(),s);self.assertEqual(s.panel_select.currentData(),pid)
 
     def test_brush_then_drill_returns_to_same_group_table_and_chart(self):
-        w=self.w;s=w.stats;press(w.stats_btn);s.dimension.setCurrentIndex(s.dimension.findData("roll"));press(s.table_btn)
-        press(s.switch.buttons["line"]);QTest.qWait(10)
-        self.assertEqual(s.table.rowCount(),3);self.assertEqual(len(s.plot.points),2)
+        w=self.w;s=w.stats;press(w.stats_btn);q=s.quantity;q.dimension.setCurrentIndex(q.dimension.findData("roll"))
+        self.assertTrue(q.table.isVisible());press(q.switch.buttons["line"]);QTest.qWait(10)
+        self.assertEqual(q.table.source.rowCount(),3);self.assertEqual(len(s.plot.points),2)
         x=round(s.plot.project(month_num("2024-07")));y=s.plot.height()-32
         QTest.mousePress(s.plot,Qt.LeftButton,pos=QPoint(x-12,y));QTest.mouseMove(s.plot,QPoint(x+12,y))
         QTest.mouseRelease(s.plot,Qt.LeftButton,pos=QPoint(x+12,y))
-        self.assertEqual(s.span,(month_num("2024-07"),)*2);self.assertEqual(s.table.rowCount(),1)
-        self.assertIn("26 张照片 · 1 卷",s.summary.text());self.assertEqual(s.table.item(0,7).text(),"2024-07")
-        s.dimension.setCurrentIndex(s.dimension.findData("theme"));t=s.table;cell=t.item(19,0)
-        t.scrollToItem(cell,QAbstractItemView.PositionAtTop);QTest.qWait(8)
-        double(t,t.visualItemRect(cell).center());self.app.processEvents()
+        self.assertEqual(s.span,(month_num("2024-07"),)*2);self.assertEqual(q.table.source.rowCount(),1)
+        self.assertIn("26 张照片 · 1 卷",q.summary.text());self.assertEqual(q.table.source.index(0,3).data(),"2024-07")
+        q.dimension.setCurrentIndex(q.dimension.findData("theme"));t=q.table;cell=t.source.index(19,0)
+        s.overview_scroll.ensureWidgetVisible(t,10,10);t.scrollTo(cell,QAbstractItemView.PositionAtTop);QTest.qWait(8)
+        double(t,t.visualRect(cell).center());self.app.processEvents()
         self.assertIs(w.pages.currentWidget(),w.gallery);self.assertEqual(w.wall.count(),1)
         old=t.verticalScrollBar().value();press(w.back_btn)
-        self.assertIs(w.pages.currentWidget(),s);self.assertTrue(s.switch.buttons["line"].isChecked());self.assertTrue(t.isVisible())
-        self.assertEqual(t.verticalScrollBar().value(),old);self.assertEqual(t.currentRow(),19);self.assertEqual(s.span,(month_num("2024-07"),)*2)
-        press(s.reset);s.dimension.setCurrentIndex(s.dimension.findData("roll"));self.assertEqual(s.table.rowCount(),3)
+        self.assertIs(w.pages.currentWidget(),s);self.assertTrue(q.switch.buttons["line"].isChecked());self.assertTrue(t.isVisible())
+        self.assertEqual(t.verticalScrollBar().value(),old);self.assertEqual(t.currentIndex().row(),19);self.assertEqual(s.span,(month_num("2024-07"),)*2)
+        press(s.reset);q.dimension.setCurrentIndex(q.dimension.findData("roll"));self.assertEqual(q.table.source.rowCount(),3)
 
     def test_gallery_selection_drafts_and_loupe_survive_layout_changes(self):
         w=self.w;wall=w.wall
         QTest.mouseClick(w.folders.viewport(),Qt.LeftButton,pos=w.folders.visualItemRect(w.folders.item(0)).center())
-        self.assertEqual(wall.count(),26);one=wall.item(0);two=wall.item(1)
-        QTest.mouseClick(wall.viewport(),Qt.LeftButton,pos=wall.visualItemRect(one).center())
-        QTest.mouseClick(wall.viewport(),Qt.LeftButton,Qt.ControlModifier,pos=wall.visualItemRect(two).center())
+        self.assertEqual(wall.count(),26);one=wall.index(0);two=wall.index(1)
+        QTest.mouseClick(wall.viewport(),Qt.LeftButton,pos=wall.visualRect(one).center())
+        QTest.mouseClick(wall.viewport(),Qt.LeftButton,Qt.ControlModifier,pos=wall.visualRect(two).center())
         targets=set(w.ids());self.assertEqual(len(targets),2)
         w.zoom.setValue(237);press(w.mode_buttons[1]);press(w.mode_buttons[0]);self.assertEqual(set(w.ids()),targets)
         press(w.edit_btn);w.sheet.inputs["主题"].setEditText("夜景");press(w.sheet.dismiss)
         self.assertFalse(w.sheet.isVisible());self.assertFalse(any(p["pending"] for p in self.lib.snapshot()[1]))
         press(w.edit_btn);w.sheet.inputs["主题"].setEditText("夜景");press(w.sheet.save)
         self.assertEqual({p["id"] for p in self.lib.snapshot()[1] if p["pending"]==["主题|夜景"]},targets)
-        self.assertEqual(wall.item(0).data(META)["status"],"待写入");self.assertEqual(set(w.ids()),targets)
+        self.assertEqual(wall.index(0).data(META)["status"],"待写入");self.assertEqual(set(w.ids()),targets)
         w.toast.hide()
-        double(wall,wall.visualItemRect(wall.item(0)).center());self.assertTrue(w.loupe.isVisible())
-        QTest.keyClick(w.loupe,Qt.Key_Right);second=wall.item(1).data(Qt.UserRole)
+        double(wall,wall.visualRect(wall.index(0)).center());self.assertTrue(w.loupe.isVisible())
+        QTest.keyClick(w.loupe,Qt.Key_Right);second=wall.index(1).data(Qt.UserRole)
         self.assertEqual(w.loupe.seq[w.loupe.index],second)
         w.loupe.start_edit();self.assertTrue(w.loupe.isVisible() and w.sheet.isVisible())
         w.sheet.stars.setCurrentIndex(w.sheet.stars.findData(5));press(w.sheet.save)
         self.assertFalse(w.sheet.isVisible());self.assertTrue(w.loupe.isVisible())
         self.assertIn("待写入",w.loupe.stars.text());self.assertEqual(w.loupe.byid[second]["pending_rating"],5)
         QTest.keyClick(QApplication.focusWidget(),Qt.Key_Escape)
-        self.assertFalse(w.loupe.isVisible());self.assertEqual(wall.currentItem().data(Qt.UserRole),second)
+        self.assertFalse(w.loupe.isVisible());self.assertEqual(wall.currentIndex().data(Qt.UserRole),second)
 
     def test_chart_redraw_stays_on_page_and_drill_respects_reduced_motion(self):
         w=self.w;press(w.stats_btn);s=w.stats
         s.plot.grab();QTest.mouseClick(s.plot,Qt.LeftButton,pos=s.plot.points[0][0].toPoint())
         self.assertIs(w.pages.currentWidget(),w.gallery);self.assertFalse(w.pages.veil.isVisible())
-        w.go_back();self.app.setProperty("reduceMotion",False);press(s.switch.buttons["pie"])
+        w.go_back();self.app.setProperty("reduceMotion",False);press(s.quantity.switch.buttons["pie"])
         self.assertFalse(w.pages.veil.isVisible());s.plot.grab()
         QTest.mouseClick(s.plot,Qt.LeftButton,pos=s.plot.points[0][0].toPoint())
         self.assertIs(w.pages.currentWidget(),w.gallery);self.assertTrue(w.pages.veil.isVisible())

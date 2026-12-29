@@ -1,6 +1,7 @@
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -79,7 +80,8 @@ class RollImportTests(unittest.TestCase):
                 picker.address.setText(str(self.scans))
                 QTest.keyClick(picker.address, Qt.Key_Return)
                 parent = picker.model.index(self.scans.as_posix())
-                self.until(lambda: picker.model.rowCount(parent) == 3)
+                self.until(lambda: [picker.model.fileName(picker.model.index(i,0,parent)) for i in range(picker.model.rowCount(parent))]
+                           == [self.a.name,self.empty.name,self.b.name])
                 self.click_folders(picker, paths, modifier)
                 self.assertEqual(set(picker.folders()), set(expected or paths))
                 self.assertTrue(picker.confirm.isEnabled())
@@ -126,18 +128,66 @@ class RollImportTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("FILMLOG_TEST_EXIF") or shutil.which("exiftool"), "requires ExifTool")
     def test_shift_range_skips_folder_with_only_nested_photos_and_reports_reason(self):
-        warnings = []
-        def dismiss(box):
-            warnings.append((box.text(), box.informativeText()))
-            return QMessageBox.Ok
-        with patch.object(QMessageBox, "exec", new=dismiss):
-            self.pick([self.a, self.b], Qt.ShiftModifier, [self.a, self.empty, self.b])
+        self.pick([self.a, self.b], Qt.ShiftModifier, [self.a, self.empty, self.b])
+        alerts=[m for m in self.w.findChildren(QMessageBox) if m.isVisible()]
+        self.assertEqual(len(alerts),1);self.assertFalse(alerts[0].isModal())
+        warnings=[(m.text(),m.informativeText()) for m in alerts];alerts[0].close()
         self.assertEqual({r["name"] for r in self.w.rolls}, {self.a.name, self.b.name})
         self.assertEqual(len(self.w.photos), 2)
         self.assertEqual(len(warnings), 1)
         self.assertIn("1 个文件夹未导入", warnings[0][0])
         self.assertIn(self.empty.name, warnings[0][1])
         self.assertIn("JPG/JPEG", warnings[0][1])
+
+    def test_slow_decode_and_index_allow_navigation_and_writes_without_stealing_the_page(self):
+        from desktop import catalog,window
+        main=threading.get_ident();started=threading.Event();release=threading.Event()
+        preview=catalog.preview_bytes;snapshot=self.lib.snapshot;index=window.tag_index;threads=[]
+        meta=lambda folder:[{"SourceFile":str(p)} for p in folder.glob("*.JPG")]
+        def slow_preview(path):
+            started.set()
+            if not release.wait(5):raise RuntimeError("Timed out waiting for foreground interaction")
+            return preview(path)
+        def record(fn):
+            def wrapped(*args):threads.append(threading.get_ident());return fn(*args)
+            return wrapped
+        with patch.object(self.lib,"read",meta):
+            self.lib.scan(self.a);self.w.reload();old=self.w.photos[0]["id"]
+            with patch.object(catalog,"preview_bytes",slow_preview),patch.object(self.lib,"snapshot",record(snapshot)),patch.object(window,"tag_index",record(index)):
+                self.w.scan_folders([self.b])
+                try:
+                    self.until(started.is_set);self.assertTrue(self.w.centralWidget().isEnabled());self.assertFalse(self.w.add_btn.isEnabled())
+                    ticks=[];QTimer.singleShot(0,lambda:ticks.append(True))
+                    self.w.open_gallery(self.w.rolls[0]["id"]);self.assertEqual(self.w.wall.count(),1)
+                    self.w.show_stats();start=time.monotonic()
+                    self.w.stats.quantity.measure.buttons["rolls"].click()
+                    self.lib.stage([old],["地点|途中"],4)
+                    self.assertLess(time.monotonic()-start,2);self.until(lambda:bool(ticks))
+                    self.assertIsNotNone(self.w.job)
+                finally:release.set();self.until(lambda:self.w.job is None)
+        self.assertTrue(threads and main not in threads)
+        self.assertIs(self.w.pages.currentWidget(),self.w.stats);self.assertTrue(self.w.add_btn.isEnabled())
+        self.assertEqual((len(self.w.photos),self.w.byid[old]["pending_rating"]),(2,4))
+        self.assertEqual(self.lib.overview_view()["detail_metric"],"rolls")
+
+    def test_edit_during_final_snapshot_is_not_overwritten(self):
+        main=threading.get_ident();taken=threading.Event();resume=threading.Event();calls=[]
+        original=self.lib.snapshot
+        def overlap():
+            value=original()
+            if threading.get_ident()!=main:
+                calls.append(True)
+                if len(calls)==1:taken.set();resume.wait(5)
+            return value
+        with patch.object(self.lib,"read",lambda folder:[{"SourceFile":str(p)} for p in folder.glob("*.JPG")]):
+            self.lib.scan(self.a);self.w.reload();pid=self.w.photos[0]["id"]
+            with patch.object(self.lib,"snapshot",overlap):
+                self.w.scan_folders([self.b])
+                try:
+                    self.until(taken.is_set);self.lib.stage([pid],["地点|京都"],5);self.w.reload()
+                finally:resume.set();self.until(lambda:self.w.job is None)
+        self.assertEqual(len(calls),2);self.assertEqual(len(self.w.rolls),2);self.assertEqual(self.w.byid[pid]["pending_rating"],5)
+        self.assertEqual(self.w.all_tags["地点"]["京都"],{pid})
 
 
 if __name__ == "__main__":

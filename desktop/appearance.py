@@ -108,10 +108,18 @@ QPushButton[tone="quiet"]:hover,QPushButton[tone="quiet"]:checked {background:$h
 QPushButton[tone="quiet"]:focus {border-color:$accent}
 QPushButton[tone="segment"] {padding:5px 9px;background:$alternate;color:$muted;border:1px solid $line}
 QPushButton[tone="segment"]:checked {background:$selected;color:$on_selected;border-color:$accent}
-QComboBox {padding-right:19px}
-QComboBox::drop-down {subcontrol-position:right center;width:19px;border:0}
+QPushButton[unit] {background:$alternate;color:$muted;padding:4px 12px}
+QPushButton[unit="n"] {border-top-right-radius:0;border-bottom-right-radius:0}
+QPushButton[unit="rolls"] {border-top-left-radius:0;border-bottom-left-radius:0}
+QPushButton[unit]:checked {background:$primary;color:$on_primary;border-color:$primary}
+QComboBox {padding-right:24px;combobox-popup:0}
+QComboBox:on {border-color:$accent;background:$brush}
+QComboBox:disabled {background:$alternate;color:$disabled}
+QComboBox QLineEdit {border:0;background:transparent;padding:0}
+QComboBox::drop-down {subcontrol-position:right center;width:22px;border:0}
 QComboBox::down-arrow {image:none}
 QComboBox QAbstractItemView,QMenu {background:$panel;color:$ink;border:1px solid $line;selection-background-color:$selected;selection-color:$on_selected;padding:5px}
+QComboBox QAbstractItemView {outline:0;border-radius:7px}
 QMenu::item {padding:6px 16px 6px 28px;border-radius:4px} QMenu::item:selected {background:$selected;color:$on_selected}
 QMenu::separator {height:1px;background:$line;margin:4px 6px}
 QListWidget {border:0;background:transparent;outline:0}
@@ -120,8 +128,8 @@ QWidget#metricBox,QWidget#chartBox,QWidget#selectionBox,QWidget#filterBox {backg
 QScrollArea#panelScroll,QScrollArea#panelScroll>QWidget>QWidget,QScrollArea#panelScroll>QWidget#qt_scrollarea_viewport {background:$panel;border:0}
 QTabWidget::pane {border:0;background:transparent} QTabBar::tab {padding:8px 12px;border:0;border-bottom:2px solid transparent;color:$muted;background:transparent}
 QTabBar::tab:selected {color:$accent;border-bottom:2px solid $accent;font-weight:600}
-QTableWidget {background:$panel;alternate-background-color:$alternate;selection-background-color:$selected;selection-color:$on_selected;border:1px solid $line;border-radius:7px;outline:0}
-QTableWidget::item {padding:3px 6px;border:0} QTableWidget::item:hover {background:$hover}
+QTableView {background:$panel;alternate-background-color:$alternate;selection-background-color:$selected;selection-color:$on_selected;border:1px solid $line;border-radius:7px;outline:0}
+QTableView::item {padding:3px 6px;border:0} QTableView::item:hover {background:$hover}
 QHeaderView::section {text-align:left;background:$alternate;color:$muted;border:0;border-bottom:1px solid $line;padding:6px 8px;font-size:12px}
 QToolTip {background:$panel;color:$ink;border:1px solid $line;padding:6px}
 QSlider::groove:horizontal {height:3px;border-radius:1px;background:$line}

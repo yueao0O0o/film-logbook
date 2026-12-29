@@ -1,11 +1,12 @@
-from PySide6.QtCore import QPoint, Signal
-from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QMenu, QMessageBox,
-                               QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLayout, QMenu, QMessageBox,
+                               QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
 
 from .panel_chart import GroupChart, GroupDetails, PanelView, chart_scroll
 from .panel_editor import PanelEditor
-from .panels import DIMENSIONS, METRICS, QUANTITY_CHARTS, compute, fresh, overview_spec, scoped_photos
-from .stat_controls import ChartSwitch, RollPicker, scope_text
+from .panels import (DETAIL_DIMENSIONS, DIMENSIONS, METRICS, QUANTITY_CHARTS, SCORE_CHARTS, SCORE_METRICS,
+                     compute, fresh, format_value, overview_spec, scoped_photos)
+from .stat_controls import ChartSwitch, RollPicker, UnitSwitch, scope_text
 from .studio import Choice, action, icon, label
 from .timeline import LAYERS, Timeline, calendar_data, month_text
 
@@ -16,12 +17,80 @@ def chart_card():
     return card,box
 
 
+class DetailCard(QScrollArea):
+    drill=Signal(str,object)
+    changed=Signal(str,str)
+
+    def __init__(self,kind,view):
+        super().__init__();self.score=kind=="score";self.prefix="score_" if self.score else "detail_"
+        self.rows=[];self.months=None
+        self.setFrameShape(QFrame.NoFrame);self.setWidgetResizable(True);self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+        card,box=chart_card();box.setSizeConstraint(QLayout.SetMinimumSize);self.setWidget(card)
+        name="分数明细" if self.score else "数量明细";self.setAccessibleName(name+"，可整体横向滚动")
+        head=QHBoxLayout();head.addWidget(label(name,"sectionTitle"));head.addSpacing(8)
+        self.dimension=Choice();self.dimension.setAccessibleName(name+"分组")
+        for k in DETAIL_DIMENSIONS:self.dimension.addItem(DIMENSIONS[k],k)
+        self.dimension.setCurrentIndex(self.dimension.findData(view[self.prefix+"dimension"]));head.addWidget(self.dimension)
+        if self.score:
+            self.measure=Choice();self.measure.setAccessibleName("分数指标")
+            for k in SCORE_METRICS:self.measure.addItem(METRICS[k],k)
+            self.measure.setCurrentIndex(self.measure.findData(view["score_metric"]))
+            self.measure.currentIndexChanged.connect(lambda _:self.change("metric",self.measure.currentData()))
+        else:
+            self.measure=UnitSwitch(view["detail_metric"]);self.measure.chosen.connect(lambda k:self.change("metric",k))
+        head.addWidget(self.measure);head.addSpacing(10)
+        self.switch=ChartSwitch(SCORE_CHARTS if self.score else QUANTITY_CHARTS,fixed_axes=True);head.addWidget(self.switch)
+        self.table_btn=action("收起表格",tone="quiet");self.table_btn.setCheckable(True);self.table_btn.setChecked(True)
+        head.addWidget(self.table_btn);head.addStretch();box.addLayout(head)
+        self.summary=label("","muted");box.addWidget(self.summary)
+        self.plot=GroupChart(category_axis=True);self.plot.drill.connect(self.drill.emit);box.addWidget(self.plot)
+        self.table=GroupDetails(kind);self.table.drill.connect(self.drill.emit);self.table.setAccessibleName(name+"数据表")
+        box.addWidget(self.table,0,Qt.AlignLeft)
+        self.table_btn.toggled.connect(self.show_table)
+        self.dimension.currentIndexChanged.connect(lambda _:self.change("dimension",self.dimension.currentData()))
+        self.switch.chosen.connect(lambda k:self.change("chart",k))
+
+    def change(self,key,value):self.changed.emit(self.prefix+key,value)
+
+    def spec(self,view):return dict(fresh(),**{k:view[self.prefix+k] for k in ("dimension","metric","chart")})
+
+    def populate(self,view,rolls,photos,policy):
+        spec=self.spec(view);totals,self.rows=compute(spec,rolls,photos,*policy,score_bins=self.score);dim=spec["dimension"]
+        if self.score:
+            note=f'均分 {format_value("average",totals["average"])}  ·  已评 {totals["rated"]} 张，未评 {totals["n"]-totals["rated"]} 张'
+        else:note=f'当前范围：{totals["n"]} 张照片 · {totals["rolls"]} 卷'
+        if dim in ("place","theme"):note+="  ·  一张照片可计入多个分组"
+        elif dim=="rating" and spec["metric"]=="rolls":note+="  ·  同一卷可计入多个星级"
+        self.summary.setText(note)
+        self.months=({r["id"]:(r["month"] or (r["hint"]+" · 目录" if policy[2] and r["hint"] else "")) for r in rolls} if dim=="roll" else None)
+        self.table.populate(self.rows,self.months);self.fit_table();self.draw(view)
+
+    def draw(self,view):
+        spec=self.spec(view);self.switch.show_spec(spec);self.plot.populate(spec,self.rows)
+        self.plot.setFixedHeight(max(149,self.plot.minimumHeight()));self.fit_height()
+
+    def show_table(self,on):
+        self.table.setVisible(on);self.table_btn.setText("收起表格" if on else "展开表格");self.fit_height()
+
+    def fit_height(self):
+        layout=self.widget().layout();layout.invalidate();layout.activate()
+        self.setFixedHeight(layout.sizeHint().height()+self.horizontalScrollBar().sizeHint().height()+2)
+
+    def fit_table(self):
+        if hasattr(self.table,"content_width"):
+            self.table.setFixedWidth(max(self.table.content_width,self.viewport().width()-28))
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event);self.fit_table()
+
+
 class Stats(QWidget):
     drill=Signal(str,object)
 
     def __init__(self,library=None):
         super().__init__();self.rolls=[];self.photos=[];self.visible_photos=[];self.scoped=[];self.span=None
-        self.library=library;self.saved={};self.detail_rows=[];self.dates={};self.unknown=0
+        self.library=library;self.saved={};self.dates={};self.unknown=0
         self.overview_view=library.overview_view() if library else overview_spec()
         box=QVBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(8)
         box.addWidget(label("FIELD NOTES   /   拍摄档案","kicker"))
@@ -41,10 +110,13 @@ class Stats(QWidget):
         controls.addSpacing(5);controls.addWidget(label("拍摄月份","formCaption"));controls.addWidget(self.hints);controls.addWidget(self.score_mode)
         slot=QWidgetAction(self.settings);slot.setDefaultWidget(body);self.settings.addAction(slot)
         self.settings.aboutToHide.connect(lambda:self.options.setChecked(False))
-        self.views=QStackedWidget();box.addWidget(self.views,1);overview=QWidget();self.views.addWidget(overview)
+        self.views=QStackedWidget();box.addWidget(self.views,1)
+        self.overview_scroll=QScrollArea();self.overview_scroll.setWidgetResizable(True);self.overview_scroll.setFrameShape(QFrame.NoFrame)
+        self.overview_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.views.addWidget(self.overview_scroll)
+        overview=QWidget();self.overview_scroll.setWidget(overview)
         layout=QVBoxLayout(overview);layout.setContentsMargins(0,0,0,0);layout.setSpacing(10)
 
-        card,top=chart_card();layout.addWidget(card,5)
+        card,top=chart_card();card.setFixedHeight(245);layout.addWidget(card)
         head=QHBoxLayout();head.addWidget(label("拍摄时间线","sectionTitle"))
         self.roll_btn=action("",self.choose_rolls,"film");self.roll_btn.setToolTip("按整卷选择参与统计的胶卷")
         head.addWidget(self.roll_btn);head.addStretch();self.layers={}
@@ -60,29 +132,15 @@ class Stats(QWidget):
         self.period=label("全部月份","muted");foot.addWidget(self.period)
         self.reset=action("清除圈选",lambda:self.set_range(None),"close","quiet");foot.addWidget(self.reset);top.addLayout(foot)
 
-        card,detail=chart_card();layout.addWidget(card,5)
-        head=QHBoxLayout();head.addWidget(label("数量明细","sectionTitle"))
-        self.dimension=Choice();self.dimension.setAccessibleName("数量明细分组")
-        for k in ("model","kind","roll","place","theme","month","rating"):self.dimension.addItem(DIMENSIONS[k],k)
-        self.dimension.setCurrentIndex(self.dimension.findData(self.overview_view["detail_dimension"]));head.addWidget(self.dimension)
-        self.measure=Choice();self.measure.addItem("照片张数","n");self.measure.addItem("胶卷数","rolls");self.measure.setAccessibleName("数量单位")
-        self.measure.setCurrentIndex(self.measure.findData(self.overview_view["detail_metric"]));head.addWidget(self.measure);head.addStretch()
-        self.switch=ChartSwitch(QUANTITY_CHARTS,fixed_axes=True);head.addWidget(self.switch)
-        self.table_btn=action("数据表",tone="quiet");self.table_btn.setCheckable(True);self.table_btn.setToolTip("展开或收起当前分组的详细读数")
-        head.addWidget(self.table_btn);detail.addLayout(head)
-        self.summary=label("","muted");self.summary.setWordWrap(True);detail.addWidget(self.summary)
-        self.group_plot=GroupChart(category_axis=True);self.group_plot.drill.connect(self.drill.emit)
-        detail.addWidget(chart_scroll(self.group_plot),3)
-        self.table=GroupDetails();self.table.setAccessibleName("分组明细，可打开对应照片");self.table.hide()
-        self.table.drill.connect(self.drill.emit);detail.addWidget(self.table,2)
-        self.table_btn.toggled.connect(self.show_table)
-        self.switch.chosen.connect(lambda k:self.set_overview(detail_chart=k))
-        self.dimension.currentIndexChanged.connect(lambda _:self.set_overview(detail_dimension=self.dimension.currentData()))
-        self.measure.currentIndexChanged.connect(lambda _:self.set_overview(detail_metric=self.measure.currentData()))
+        self.quantity=DetailCard("quantity",self.overview_view);self.scores=DetailCard("score",self.overview_view)
+        for detail in (self.quantity,self.scores):
+            layout.addWidget(detail);detail.drill.connect(self.drill.emit);detail.changed.connect(lambda k,v:self.set_overview(**{k:v}))
+        layout.addStretch()
         self.score_mode.currentIndexChanged.connect(lambda i:self.set_overview(monthly_score=bool(i)))
 
         self.custom=PanelView();self.views.addWidget(self.custom);self.custom.drill.connect(self.drill.emit)
         self.custom.select_rolls.connect(self.choose_rolls);self.custom.switch.chosen.connect(lambda k:self.set_custom(chart=k))
+        self.custom.select_metric.connect(lambda k:self.set_custom(metric=k))
         for obj in (self.floor,self.den):obj.currentIndexChanged.connect(self.refresh_numbers)
         self.hints.toggled.connect(self.change_hints)
         self.panel_select.currentIndexChanged.connect(self.panel_changed);self.load_panels()
@@ -101,12 +159,17 @@ class Stats(QWidget):
         self.overview_view.update(changes)
         if self.library:self.library.save_overview_view(self.overview_view)
         if "roll_ids" in changes:self.refresh_chart()
-        elif "detail_dimension" in changes or "detail_metric" in changes:self.refresh_detail()
-        elif "detail_chart" in changes:self.draw_detail()
-        else:self.draw_timeline()
+        else:
+            for card in (self.quantity,self.scores):
+                if any(k.startswith(card.prefix) for k in changes):
+                    if card.prefix+"chart" in changes:card.draw(self.overview_view)
+                    else:card.populate(self.overview_view,self.rolls,self.visible_photos,self.policy())
+                    return
+            self.draw_timeline()
 
     def set_custom(self,**changes):
         panel=self.saved[self.panel_select.currentData()];view=panel["spec"]
+        if view["chart"]=="pie" and changes.get("metric") in ("average","rate"):changes["chart"]="bar"
         if all(view[k]==v for k,v in changes.items()):return
         spec=dict(view,**changes);self.library.save_panel(panel["id"],panel["name"],spec);panel["spec"]=spec;self.refresh_chart()
 
@@ -133,7 +196,7 @@ class Stats(QWidget):
     def manage_panel(self):
         pid=self.panel_select.currentData()
         if pid not in self.saved:return
-        menu=QMenu(self);edit=menu.addAction("编辑名称、条件与图表…");delete=menu.addAction("删除这个面板…")
+        menu=QMenu(self);edit=menu.addAction("编辑名称、分组与条件…");delete=menu.addAction("删除这个面板…")
         result=menu.exec(self.manage_btn.mapToGlobal(QPoint(0,self.manage_btn.height())))
         if result==edit:self.edit_panel(True)
         elif result==delete and QMessageBox.question(self,"删除面板",f'删除「{self.saved[pid]["name"]}」？照片仍保留在片库。',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
@@ -177,27 +240,5 @@ class Stats(QWidget):
         self.visible_photos=([p for p in self.scoped if (n:=self.dates[p["rid"]]) is not None and span[0]<=n<=span[1]] if span else self.scoped)
         self.refresh_detail()
 
-    def detail_spec(self):
-        v=self.overview_view
-        return dict(fresh(),dimension=v["detail_dimension"],metric=v["detail_metric"],chart=v["detail_chart"])
-
     def refresh_detail(self):
-        spec=self.detail_spec();totals,self.detail_rows=compute(spec,self.rolls,self.visible_photos,*self.policy())
-        count=f'{totals["n"]} 张照片 · {totals["rolls"]} 卷'
-        dim=spec["dimension"];note="同一照片或胶卷可计入多个分组" if dim in ("place","theme","rating") and (dim!="rating" or spec["metric"]=="rolls") else ""
-        self.summary.setText("当前范围："+count+("  ·  "+note if note else ""))
-        self.draw_detail()
-        if self.table_btn.isChecked():self.fill_table()
-
-    def draw_detail(self):
-        spec=self.detail_spec();self.switch.show_spec(spec);self.group_plot.populate(spec,self.detail_rows)
-
-    def fill_table(self):
-        months=None
-        if self.overview_view["detail_dimension"]=="roll":
-            months={r["id"]:(r["month"] or (r["hint"]+" · 目录" if self.hints.isChecked() and r["hint"] else "")) for r in self.rolls}
-        self.table.populate(self.detail_rows,months)
-
-    def show_table(self,on):
-        if on:self.fill_table()
-        self.table.setVisible(on)
+        for card in (self.quantity,self.scores):card.populate(self.overview_view,self.rolls,self.visible_photos,self.policy())

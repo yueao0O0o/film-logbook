@@ -111,7 +111,7 @@ class Timeline(QWidget):
     def draw(self,p):
         self.points=[];self.bars=[];c=theme()
         if not self.months:
-            textline(p,self.rect(),"暂无可定位的拍摄月份，仍可在下方查看数量",c.muted,13,align=CENTER);return
+            textline(p,self.rect(),"暂无可定位的拍摄月份，仍可在下方查看数量和分数",c.muted,13,align=CENTER);return
         top,bottom=29,self.height()-47;edges=self.calendar_edges();left,right=edges[0],edges[-1]
         drag=self.start is not None and abs(self.start-self.cursor_x)>5
         span=tuple(sorted((self.inverse(self.start),self.inverse(self.cursor_x)))) if drag else self.span

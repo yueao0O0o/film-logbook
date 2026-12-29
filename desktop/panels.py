@@ -20,15 +20,23 @@ def fresh():
 
 
 QUANTITY_CHARTS=("bar","line","pie")
+DETAIL_DIMENSIONS=("model","roll","place","theme","month","rating")
+SCORE_METRICS=("average","five","rate")
+SCORE_CHARTS=("bar","line")
 
 
 def overview_spec(raw=None):
     raw=raw or {}
     chart=raw.get("detail_chart",raw.get("chart"))
+    def choice(key,options):
+        value=raw.get(key)
+        return value if value in options else options[0]
     return dict(roll_ids=raw.get("roll_ids"),layers=raw.get("layers",["average","n","rolls"]),
                 monthly_score=raw.get("monthly_score",False),
                 detail_chart=chart if chart in QUANTITY_CHARTS else "bar",
-                detail_dimension=raw.get("detail_dimension","model"),detail_metric=raw.get("detail_metric","n"))
+                detail_dimension=choice("detail_dimension",DETAIL_DIMENSIONS),detail_metric=choice("detail_metric",("n","rolls")),
+                score_dimension=choice("score_dimension",DETAIL_DIMENSIONS),score_metric=choice("score_metric",SCORE_METRICS),
+                score_chart=choice("score_chart",SCORE_CHARTS))
 
 
 def stock_fields(spec):
@@ -139,15 +147,21 @@ def options(field,rolls,photos,hints):
     return [(title(field,k,rolls),k) for k in keys]
 
 
-def compute(spec,rolls,photos,threshold=4,all_frames=False,hints=True):
-    rs={r["id"]:r for r in rolls};buckets=defaultdict(list);selected=[]
-    dim=spec["dimension"];metric=spec["metric"];outer=all if spec["join"]=="all" else any
+def matched_photos(spec,rs,photos,hints):
+    outer=all if spec["join"]=="all" else any
     for p in scoped_photos(photos,spec.get("roll_ids")):
         r=rs[p["rid"]]
         def matches_group(g):
             inner=all if g["join"]=="all" else any
             return inner(match(rule,values(p,r,rule["field"],hints)) for rule in g["rules"])
-        if spec["groups"] and not outer(matches_group(g) for g in spec["groups"]):continue
+        if not spec["groups"] or outer(matches_group(g) for g in spec["groups"]):yield p
+
+
+def compute(spec,rolls,photos,threshold=4,all_frames=False,hints=True,score_bins=False):
+    rs={r["id"]:r for r in rolls};buckets=defaultdict(list);selected=[]
+    dim=spec["dimension"];metric=spec["metric"]
+    for p in matched_photos(spec,rs,photos,hints):
+        r=rs[p["rid"]]
         selected.append(p)
         for key in values(p,r,dim,hints) or [""]:buckets[key].append(p)
     rows=[]
@@ -158,7 +172,13 @@ def compute(spec,rolls,photos,threshold=4,all_frames=False,hints=True):
         if metric=="five":plot_ids=[p["id"] for p in frames if p["rating"]==5]
         elif metric=="average" or (metric=="rate" and not all_frames):plot_ids=[p["id"] for p in frames if p["rating"]>0]
         else:plot_ids=ids
-        rows.append(dict(key=key,label=title(dim,key,rolls),value=m[metric],ids=ids,plot_ids=plot_ids,m=m,icon=icon))
+        name=rs[frames[0]["rid"]]["name"] if dim=="roll" else title(dim,key,rolls)
+        row=dict(key=key,label=name,value=m[metric],ids=ids,plot_ids=plot_ids,m=m,icon=icon)
+        if score_bins:
+            bins=[[] for _ in range(6)]
+            for p in frames:bins[p["rating"]].append(p["id"])
+            row["scores"]=bins
+        rows.append(row)
     if dim in ("month","rating"):rows.sort(key=lambda r:(not r["key"],r["key"]))
     else:rows.sort(key=lambda r:(not r["key"],r["value"] is None,-(r["value"] or 0),r["label"]))
     totals=measures(selected,threshold,all_frames);totals["rolls"]=len({p["rid"] for p in selected})

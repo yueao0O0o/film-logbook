@@ -1,8 +1,8 @@
-from collections import Counter
+from collections import Counter, defaultdict
 from itertools import zip_longest
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidgetItem,
@@ -12,7 +12,7 @@ from . import appearance
 from .catalog import DETAIL_FIELDS,display_rating,labels
 from .roll_picker import RollFolderPicker
 from .statistics import Stats
-from .studio import META, Choice, Pages, Pictures, Tiles, Toast, Tween, action, fit, icon, label, reduced, stock_icon
+from .studio import META, Choice, Pages, PhotoTiles, Pictures, Tiles, Toast, Tween, action, fit, icon, label, reduced, stock_icon
 from .stocks import BY_NAME,KINDS,compact_model,marked_aliases,resolve
 from .tag_filters import TagFilters,tag_index
 from .viewer import Loupe, TagSheet
@@ -47,6 +47,20 @@ def frame_info(p):
                 status="待写入" if dirty else status,needs=needs,subjects="、".join(labels(p,"主题",True)))
 
 
+def read_library(lib,aspect):
+    rolls,photos=lib.snapshot();by_roll=defaultdict(list)
+    for p in photos:by_roll[p["rid"]].append(p)
+    covers={r["cover_pid"] or max(by_roll[r["id"]],key=display_rating)["id"] for r in rolls if r["id"] in by_roll}
+    covers.update(p["id"] for p in photos if display_rating(p)==5)
+    byid={p["id"]:p for p in photos}
+    for pid in covers:byid[pid]["preview_aspect"]=aspect(pid)
+    written=tag_index(photos)
+    return dict(rolls=rolls,photos=photos,byid=byid,rollmap={r["id"]:r for r in rolls},
+                by_roll=by_roll,first_favorite=lib.first_favorite(),written_tags=written,
+                all_tags=tag_index(photos,True) if any(p["pending"] for p in photos) else written,
+                counts={"missing":sum(bool(p["missing"]) for p in photos),"dirty":sum(pending(p) for p in photos)})
+
+
 ROLL_FILTERS={"种类":"film_kind","型号":"film_model"}
 
 
@@ -65,7 +79,7 @@ class Window(QMainWindow):
     def __init__(self,library):
         super().__init__();self.lib=library;self.job=None;self.scope=None;self.scope_title="全部照片";self.drill_ids=None
         self.import_directory=None;self.scan_progress.connect(self.statusBar().showMessage)
-        self._rev=0;self._stats_key=None;self._quick=None;self.missing_field=None;self._reset_scroll=False;self._compact=None
+        self._rev=0;self._view_rev=0;self._stats_key=None;self._quick=None;self.missing_field=None;self._reset_scroll=False;self._compact=None
         self.pictures=Pictures(library);self.setWindowTitle("胶片手记 · Film Logbook");self.resize(1240,810)
         self.host=QWidget();self.host.setObjectName("workspace");self.setCentralWidget(self.host)
         base=QHBoxLayout(self.host);base.setContentsMargins(0,0,0,0);base.setSpacing(0)
@@ -127,10 +141,11 @@ class Window(QMainWindow):
         self.fav_section=QWidget();fav=QVBoxLayout(self.fav_section);fav.setContentsMargins(0,14,0,0);fav.setSpacing(5)
         fl=QHBoxLayout();fl.addWidget(label("五星选片","sectionTitle"));fl.addStretch();self.fav_info=label("","muted");fl.addWidget(self.fav_info)
         fl.addWidget(action("更换首图…",lambda:self.choose_cover(None),tone="quiet"));fav.addLayout(fl)
-        self.faves=Tiles("strip",self.pictures);self.faves.setViewMode(QListView.IconMode);self.faves.setMovement(QListView.Static);self.faves.setWrapping(False)
+        self.faves=PhotoTiles("strip",self.pictures,lambda p:{"pid":p["id"],"aspect":p["preview_aspect"]})
+        self.faves.setViewMode(QListView.IconMode);self.faves.setMovement(QListView.Static);self.faves.setWrapping(False)
         self.faves.setFlow(QListView.LeftToRight);self.faves.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.faves.setAccessibleName("五星照片")
-        self.faves.itemClicked.connect(lambda item:self.detail(item.data(Qt.UserRole),self.faves))
-        self.faves.itemActivated.connect(lambda item:self.detail(item.data(Qt.UserRole),self.faves));fav.addWidget(self.faves)
+        self.faves.clicked.connect(lambda item:self.detail(item.data(Qt.UserRole),self.faves))
+        self.faves.activated.connect(lambda item:self.detail(item.data(Qt.UserRole),self.faves));fav.addWidget(self.faves)
         self.faves.setContextMenuPolicy(Qt.CustomContextMenu);self.faves.customContextMenuRequested.connect(lambda pos:self.menu_at(pos,self.faves))
         ov.addWidget(self.fav_section);ov.addStretch(1)
         self.pages.addWidget(self.overview)
@@ -158,10 +173,10 @@ class Window(QMainWindow):
             b=action("",lambda f=field:self.select_missing(f),tone="segment");b.setCheckable(True)
             self.missing_buttons[field]=b;mb.addWidget(b)
         mb.addStretch();g.addWidget(self.missing_bar)
-        self.wall=Tiles("frame",self.pictures);self.wall.setSelectionMode(QAbstractItemView.ExtendedSelection);self.wall.setAccessibleName("照片接触印样")
+        self.wall=PhotoTiles("frame",self.pictures,frame_info);self.wall.setSelectionMode(QAbstractItemView.ExtendedSelection);self.wall.setAccessibleName("照片接触印样")
         self.wall.setContextMenuPolicy(Qt.CustomContextMenu);self.wall.customContextMenuRequested.connect(self.menu_at)
-        self.wall.itemDoubleClicked.connect(lambda item:self.detail(item.data(Qt.UserRole)))
-        self.wall.itemSelectionChanged.connect(self.update_actions);g.addWidget(self.wall,1)
+        self.wall.doubleClicked.connect(lambda item:self.detail(item.data(Qt.UserRole)))
+        self.wall.selectionModel().selectionChanged.connect(self.update_actions);g.addWidget(self.wall,1)
         self.gallery_empty=label("","subtle");self.gallery_empty.setAlignment(Qt.AlignCenter);self.gallery_empty.setWordWrap(True)
         g.addWidget(self.gallery_empty,1);self.gallery_empty.hide()
         control=QWidget();control.setObjectName("selectionBox");control.setFixedHeight(48);g.addWidget(control)
@@ -182,21 +197,19 @@ class Window(QMainWindow):
         self.back_key=QShortcut(QKeySequence("Alt+Left"),self);self.back_key.activated.connect(self.go_back)
         self.statusBar().setSizeGripEnabled(False);self.statusBar().hide()
         self.statusBar().messageChanged.connect(lambda txt:self.statusBar().setVisible(bool(txt)))
-        self.reload();self.home()
+        self.reload()
 
     def reload(self):
-        self.rolls,self.photos=self.lib.snapshot();self.byid={p["id"]:p for p in self.photos};self.rollmap={r["id"]:r for r in self.rolls}
-        self.first_favorite=self.lib.first_favorite()
+        self.apply_library(read_library(self.lib,self.pictures.aspect));self.refresh_page();self.sync_overlays()
+
+    def apply_library(self,data):
+        for key,value in data.items():setattr(self,key,value)
         self._rev+=1
         self.local_info.setText(f'本地片库  ·  {len(self.rolls)} 卷 / {len(self.photos)} 张')
-        self.counts={"missing":sum(bool(p["missing"]) for p in self.photos),"dirty":sum(pending(p) for p in self.photos)}
         self.layout_rail()
-        self.written_tags=tag_index(self.photos)
-        self.all_tags=tag_index(self.photos,True) if any(p["pending"] for p in self.photos) else self.written_tags
-        present={p["rid"] for p in self.photos}
         for cat,w in self.filters.items():
             previous=w.currentData();w.blockSignals(True);w.clear();w.addItem("全部",None)
-            vals={r[ROLL_FILTERS[cat]]:r["film_icon"] for r in self.rolls if r["id"] in present}
+            vals={r[ROLL_FILTERS[cat]]:r["film_icon"] for r in self.rolls if r["id"] in self.by_roll}
             for v in sorted(vals,key=lambda v:(not v,v)):
                 shown=compact_model(v) if cat=="型号" else v
                 w.addItem(stock_icon(vals[v] if cat=="型号" else ""),shown or "未识别",v)
@@ -204,9 +217,17 @@ class Window(QMainWindow):
             w.setToolTip("按照片所属卷的胶片资料筛选")
             if previous is not None and w.findData(previous)>=0:w.setCurrentIndex(w.findData(previous))
             w.blockSignals(False)
-        self.refresh_page()
-        if self.loupe.isVisible():self.loupe.byid=self.byid;self.loupe.rolls=self.rollmap;self.loupe.load()
-        if self.sheet.isVisible():self.sheet.update_context(self.byid,self.rollmap)
+
+    def sync_overlays(self):
+        if self.sheet.isVisible():
+            if all(i in self.byid for i in self.sheet.targets):self.sheet.update_context(self.byid,self.rollmap)
+            else:self.sheet.leave(immediate=True)
+        if self.loupe.isVisible():
+            current=self.loupe.seq[self.loupe.index]
+            if current not in self.byid:self.loupe.leave(immediate=True)
+            else:
+                self.loupe.seq=[pid for pid in self.loupe.seq if pid in self.byid];self.loupe.index=self.loupe.seq.index(current)
+                self.loupe.byid=self.byid;self.loupe.rolls=self.rollmap;self.loupe.load()
 
     def layout_rail(self):
         compact=self.width()<950;self._compact=compact
@@ -285,18 +306,22 @@ class Window(QMainWindow):
             w.blockSignals(True);w.setCurrentIndex(0);w.blockSignals(False)
         if refresh:self.refresh_page()
 
-    def filtered(self,drafts):
+    def filtered(self,drafts,source=None):
         score=self.stars.currentData();out=[];ids=self.tag_filters.matched_ids()
-        for p in self.photos:
+        source=self.photos if source is None else source
+        rules=[(ROLL_FILTERS[c],w.currentData()) for c,w in self.filters.items() if w.currentIndex()>0]
+        if score=="all" and not rules and ids is None:return source
+        for p in source:
             if ids is not None and p["id"] not in ids:continue
             r=display_rating(p) if drafts else p["rating"]
             if score=="high" and r<4 or isinstance(score,int) and r!=score:continue
-            if any(w.currentIndex()>0 and self.rollmap[p["rid"]][ROLL_FILTERS[c]]!=w.currentData() for c,w in self.filters.items()):continue
+            if any(self.rollmap[p["rid"]][field]!=v for field,v in rules):continue
             out.append(p)
         return out
 
     def refresh_page(self,*args):
         if not hasattr(self,"photos"):return
+        self._view_rev+=1
         current=self.pages.currentWidget()
         written=current is self.stats or current is self.gallery and self.drill_ids is not None
         self.tag_filters.set_index(self.written_tags if written else self.all_tags)
@@ -316,9 +341,11 @@ class Window(QMainWindow):
         self.pages.reveal(self.stats,self.refresh_page,-1 if returning else 1)
 
     def refresh_overview(self):
-        frames=self.filtered(True);by_roll={}
-        for p in frames:by_roll.setdefault(p["rid"],[]).append(p)
-        offset=self.folders.verticalScrollBar().value();self.folders.clear();self.faves.clear();favorite_groups=[]
+        frames=self.filtered(True);by_roll=self.by_roll
+        if frames is not self.photos:
+            by_roll=defaultdict(list)
+            for p in frames:by_roll[p["rid"]].append(p)
+        offset=self.folders.verticalScrollBar().value();self.folders.clear();favorite_groups=[]
         for i,r in enumerate(self.rolls,1):
             ps=by_roll.get(r["id"],[])
             if not ps:continue
@@ -328,16 +355,15 @@ class Window(QMainWindow):
             desc=f"{count} 张照片　·　待补资料 {missing}"
             if dirty:desc+=f"　·　待写入 {dirty}"
             item=QListWidgetItem(r["name"]);item.setData(Qt.UserRole,r["id"])
-            item.setData(META,dict(pid=pid,name=r["name"],number=f"{i:02d}",caption=desc,aspect=self.pictures.aspect(pid),
+            ratio=self.byid[pid].get("preview_aspect") or self.pictures.aspect(pid)
+            item.setData(META,dict(pid=pid,name=r["name"],number=f"{i:02d}",caption=desc,aspect=ratio,
                                    stock=r["film_model"] or r["film_kind"],film_icon=r["film_icon"]))
             item.setToolTip("\n".join(v for v in (r["name"],r["film_kind"],r["film_model"],desc,"右键可更换封面") if v));self.folders.addItem(item)
         self.ovmeta.setText(f"共 {self.folders.count()} 卷，{len(frames)} 张照片")
         self.empty_info.setVisible(not frames);self.empty_info.setText("点「添加胶卷」选择一个或多个文件夹，每个文件夹是一卷。" if not self.rolls else "没有符合当前筛选的照片。")
         favorites=[p for batch in zip_longest(*favorite_groups) for p in batch if p]
         if self.first_favorite:favorites.sort(key=lambda p:p["id"]!=self.first_favorite)
-        for p in favorites:
-            item=QListWidgetItem(p["name"]);item.setData(Qt.UserRole,p["id"]);item.setData(META,{"pid":p["id"],"aspect":self.pictures.aspect(p["id"])})
-            item.setToolTip(p["name"]);self.faves.addItem(item)
+        self.faves.source.replace(favorites)
         self.fav_info.setText(f'{self.faves.count()} 张  ·  点击浏览');self.fav_section.setVisible(bool(self.faves.count()))
         self.size_covers();self.folders.verticalScrollBar().setValue(offset)
 
@@ -371,10 +397,10 @@ class Window(QMainWindow):
         self.wall.setDragEnabled(False);self.wall.setSelectionRectVisible(True)
         self.wall.setSelectionMode(QAbstractItemView.ExtendedSelection);self.wall.setSpacing(0)
         self.wall.grid_on=self.grid_on;self.size_frames()
-        if anchor:self.wall.scrollToItem(anchor,QAbstractItemView.PositionAtTop)
+        if anchor.isValid():self.wall.scrollTo(anchor,QAbstractItemView.PositionAtTop)
 
     def first_frame(self):
-        return self.wall.itemAt(QPoint(8,8)) or self.wall.item(0)
+        index=self.wall.indexAt(QPoint(8,8));return index if index.isValid() else self.wall.index(0)
 
     def remember_zoom_anchor(self):self._zoom_anchor=self.first_frame()
 
@@ -384,7 +410,7 @@ class Window(QMainWindow):
         size=QSize(width+13,round(width*.7)+60) if self.grid_on else QSize(max(248,self.wall.viewport().width()-3),round(width*.32)+22)
         if self.wall.tile==size:return
         anchor=self._zoom_anchor or self.first_frame();self.wall.set_tile(size.width(),size.height())
-        if anchor:self.wall.scrollToItem(anchor,QAbstractItemView.PositionAtTop)
+        if anchor.isValid():self.wall.scrollTo(anchor,QAbstractItemView.PositionAtTop)
 
     def select_missing(self,field):
         self._reset_scroll=field!=self.missing_field;self.missing_field=field;self.refresh_gallery()
@@ -392,11 +418,11 @@ class Window(QMainWindow):
     def refresh_gallery(self,*args):
         if not hasattr(self,"wall") or not hasattr(self,"photos") or self.pages.currentWidget() is not self.gallery:return
         prior=set() if self._reset_scroll else set(self.ids());scroll=0 if self._reset_scroll else self.wall.verticalScrollBar().value()
-        self._reset_scroll=False;self.wall.blockSignals(True);self.wall.clear()
-        self._zoom_anchor=None;self.set_view(0 if self.grid_on else 1)
+        self._view_rev+=1;self._reset_scroll=False;self._zoom_anchor=None
+        selection=self.wall.selectionModel();selection.blockSignals(True)
         st=self._quick or self.status_filter.currentData()
-        frames=[p for p in self.filtered(self.drill_ids is None) if (self.scope is None or p["rid"]==self.scope)
-                and (self.drill_ids is None or p["id"] in self.drill_ids)]
+        frames=self.filtered(self.drill_ids is None,self.by_roll.get(self.scope,[]) if self.scope is not None else self.photos)
+        if self.drill_ids is not None:frames=[p for p in frames if p["id"] in self.drill_ids]
         self.missing_bar.setVisible(st=="missing");self.status_filter.setVisible(self._quick is None)
         self.queue_hint.setVisible(self._quick=="missing")
         if st=="missing":
@@ -405,15 +431,17 @@ class Window(QMainWindow):
                 count=counts[field] if field else total
                 b.setText(f"{field or '全部'}  {count}");b.setChecked(field==self.missing_field)
                 b.setAccessibleName(f"缺{field}：{count} 张" if field else f"全部待补资料：{count} 张")
-        for p in frames:
-            if st=="missing" and (not p["missing"] or self.missing_field and self.missing_field not in p["missing"]):continue
-            if st=="dirty" and not pending(p) or st=="clean" and (p["missing"] or pending(p)):continue
-            if st=="original_theme" and labels(p,"主题"):continue
-            item=QListWidgetItem(p["name"]);item.setData(Qt.UserRole,p["id"])
-            data=frame_info(p);item.setData(META,data)
-            caption="　·　".join(v for v in (p["name"],data["status"],data["needs"]) if v)
-            item.setToolTip(caption);item.setData(Qt.AccessibleTextRole,caption);self.wall.addItem(item)
-            if p["id"] in prior:item.setSelected(True)
+        visible=frames
+        if st=="missing":visible=[p for p in frames if p["missing"] and (not self.missing_field or self.missing_field in p["missing"])]
+        elif st=="dirty":visible=[p for p in frames if pending(p)]
+        elif st=="clean":visible=[p for p in frames if not p["missing"] and not pending(p)]
+        elif st=="original_theme":visible=[p for p in frames if not labels(p,"主题")]
+        self.wall.source.replace(visible);self.set_view(0 if self.grid_on else 1)
+        if prior:
+            chosen=QItemSelection()
+            for row,p in enumerate(visible):
+                if p["id"] in prior:idx=self.wall.index(row);chosen.select(idx,idx)
+            selection.select(chosen,QItemSelectionModel.Select)
         empty=not self.wall.count();self.wall.setVisible(not empty);self.gallery_empty.setVisible(empty)
         if empty:
             if not self.photos:msg="还没有照片，添加第一卷胶片就能开始整理。"
@@ -423,13 +451,13 @@ class Window(QMainWindow):
             else:msg="没有符合当前筛选的照片"
             self.gallery_empty.setText(msg)
         self.wall.doItemsLayout();self.wall.verticalScrollBar().setValue(scroll)
-        self.wall.blockSignals(False);self.gtitle.setText(self.scope_title)
+        selection.blockSignals(False);self.gtitle.setText(self.scope_title)
         self.gkicker.setText("PHOTO NOTES   /   整理队列" if self._quick else "CONTACT SHEET   /   底片索引")
         for b in (self.cover_btn,self.note_btn,self.refresh_btn):b.setVisible(bool(self.scope))
         self.update_actions()
 
     def ids(self):
-        return [i.data(Qt.UserRole) for i in self.wall.selectedItems()]
+        return [i.data(Qt.UserRole) for i in self.wall.selectedIndexes()]
 
     def update_actions(self):
         ids=self.ids();dirty=any(pending(self.byid[i]) for i in ids)
@@ -438,8 +466,8 @@ class Window(QMainWindow):
         self.discard_btn.setVisible(dirty);self.write_btn.setVisible(dirty)
 
     def menu_at(self,pos,view=None):
-        view=view or self.wall;item=view.itemAt(pos)
-        if not item:return
+        view=view or self.wall;item=view.indexAt(pos)
+        if not item.isValid():return
         pid=item.data(Qt.UserRole);m=QMenu(self);a=m.addAction("查看这张照片");b=m.addAction("补充这张照片的资料…")
         cover=m.addAction("设为本卷封面")
         first=m.addAction("设为五星选片首图") if display_rating(self.byid[pid])==5 else None
@@ -487,17 +515,18 @@ class Window(QMainWindow):
 
     def detail(self,pid,view=None):
         if self.loupe.isVisible():return
-        view=view or self.wall;seq=[view.item(i).data(Qt.UserRole) for i in range(view.count())]
+        view=view or self.wall;seq=[p["id"] for p in view.source.frames]
         def anchor(photo_id,returning):
             # A saved draft can remove the frame from this queue or the favorites strip.
-            item=next((view.item(i) for i in range(view.count()) if view.item(i).data(Qt.UserRole)==photo_id),None)
-            if not item:return QRectF()
+            pos=next((i for i,p in enumerate(view.source.frames) if p["id"]==photo_id),None)
+            if pos is None:return QRectF()
+            item=view.index(pos)
             if returning:
-                if view is self.wall and len(self.ids())<=1:view.setCurrentItem(item)
-                view.scrollToItem(item,QAbstractItemView.EnsureVisible)
-            rect=view.visualItemRect(item).adjusted(5,5,-8,-8)
+                if view is self.wall and len(self.ids())<=1:view.setCurrentIndex(item)
+                view.scrollTo(item,QAbstractItemView.EnsureVisible)
+            rect=view.visualRect(item).adjusted(5,5,-8,-8)
             if view is self.wall:
-                if self.grid_on:rect=view.visualItemRect(item).adjusted(4,6,-4,-47)
+                if self.grid_on:rect=view.visualRect(item).adjusted(4,6,-4,-47)
                 else:rect.setWidth(min(120,round(rect.height()*1.45)))
             origin=view.viewport().mapTo(self.host,rect.topLeft())
             return fit(QRectF(origin.x(),origin.y(),rect.width(),rect.height()),self.pictures.get(photo_id))
@@ -591,20 +620,33 @@ class Window(QMainWindow):
         if self.scope:self.scan_folders([Path(self.rollmap[self.scope]["path"])])
 
     def scan_folders(self,folders):
+        start_view=self._view_rev
+        def snapshot():
+            revision=self._rev
+            return revision,read_library(self.lib,self.pictures.aspect)
         def work():
             results=[];errors=[]
             for i,folder in enumerate(folders,1):
-                self.scan_progress.emit(f"正在读取 {i}/{len(folders)}：{folder.name}")
-                try:results.append(self.lib.scan(folder))
+                message=f"正在导入 {i}/{len(folders)}：{folder.name}"
+                self.scan_progress.emit(message)
+                try:results.append(self.lib.scan(folder,lambda n,total:self.scan_progress.emit(f"{message} · {n}/{total} 张")))
                 except Exception as exc:errors.append(f"{folder}：{exc}")
-            return results,errors
+            if results:self.scan_progress.emit("正在整理片库索引…")
+            return results,errors,snapshot() if results else None
         def done(result):
-            results,errors=result
+            results,errors,index=result
             if results:
-                if len(folders)>1:self.clear_filters(False)
-                self.reload()
-                if len(folders)==1:self.open_gallery(results[0][0])
-                else:self.home()
+                revision,data=index
+                if revision!=self._rev:  # An edit committed while this snapshot was being prepared.
+                    self.run_job("正在同步最新的片库修改…",snapshot,lambda new:done((results,errors,new)),browsable=True)
+                    return
+                follow=(start_view==self._view_rev and self.pages.currentWidget() is not self.stats
+                        and not (self.loupe.isVisible() or self.sheet.isVisible() or QApplication.activeModalWidget()))
+                self.apply_library(data)
+                if follow and len(folders)==1:self.open_gallery(results[0][0])
+                elif follow:self.clear_filters(False);self.home()
+                else:self.refresh_page()
+                self.sync_overlays()
             n=sum(row[1] for row in results);changed=sum(row[2] for row in results)
             summary=f"已索引 {len(results)} 卷，共 {n} 张；本次新增或更新 {changed} 张"
             if errors:summary+=f"；{len(errors)} 个文件夹未导入"
@@ -613,16 +655,20 @@ class Window(QMainWindow):
                 box=QMessageBox(QMessageBox.Warning,"文件夹未导入",summary,QMessageBox.Ok,self)
                 box.setTextFormat(Qt.PlainText);box.setInformativeText(errors[0])
                 if len(errors)>1:box.setDetailedText("\n".join(errors))
-                box.exec()
-        self.run_job("正在读取胶卷文件夹…",work,done)
+                box.setAttribute(Qt.WA_DeleteOnClose);box.setWindowModality(Qt.NonModal);box.show()
+        self.run_job("正在读取胶卷文件夹…",work,done,browsable=True)
 
-    def run_job(self,title,fn,done):
-        if self.job:return
-        self.centralWidget().setEnabled(False);self.statusBar().showMessage(title)
+    def run_job(self,title,fn,done,browsable=False):
+        if self.job:self.toast.notify("请等当前任务完成后再试");return
+        if browsable:
+            for b in (self.add_btn,self.refresh_btn,self.write_btn,self.ai_btn):b.setEnabled(False)
+        else:self.centralWidget().setEnabled(False)
+        self.statusBar().showMessage(title)
         self.job=Job(fn,self);self.on_done=done;self.job.finished.connect(self.finish_job);self.job.start()
 
     def finish_job(self):
         j=self.job;self.job=None;self.centralWidget().setEnabled(True);self.statusBar().clearMessage()
+        for b in (self.add_btn,self.refresh_btn,self.write_btn,self.ai_btn):b.setEnabled(True)
         if j.error:QMessageBox.warning(self,"操作未完成",j.error)
         else:self.on_done(j.result)
         j.deleteLater()
