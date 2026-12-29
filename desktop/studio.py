@@ -5,7 +5,7 @@ import sys
 from collections import OrderedDict
 from functools import lru_cache
 
-from PySide6.QtCore import QAbstractListModel, QEasingCurve, QModelIndex, QPointF, QRectF, Qt, QSize, QTimer, QVariantAnimation
+from PySide6.QtCore import QAbstractListModel, QEasingCurve, QModelIndex, QPoint, QPointF, QRectF, Qt, QSize, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QIconEngine, QImageReader, QPainter,
                            QPainterPath, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
@@ -324,7 +324,7 @@ class TileSurface:
         self.setMouseTracking(True);self.viewport().setMouseTracking(True)
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel);self.setHorizontalScrollMode(QListWidget.ScrollPerPixel)
         self.setItemDelegate(TilePainter(self,pictures));self.hover_anim=Tween(self,self.set_mix)
-        self.grid_on=True;self.tile=QSize(200,160);self.setUniformItemSizes(kind!="strip")
+        self.grid_on=True;self.tile=QSize(200,160);self.setUniformItemSizes(True)
 
     def set_mix(self,t):
         self.mix=t
@@ -343,12 +343,66 @@ class TileSurface:
         self.hover(-1);super().leaveEvent(e)
 
     def set_tile(self,w,h):
-        self.tile=QSize(w,h);self.setGridSize(QSize() if self.kind=="strip" else self.tile);self.doItemsLayout()
+        self.tile=QSize(w,h);self.setGridSize(self.tile);self.doItemsLayout()
 
 
 class Tiles(TileSurface,QListWidget):
     def __init__(self,kind,pictures):
         super().__init__();self.setup_tiles(kind,pictures)
+
+
+class RollCovers(Tiles):
+    sizeChanged=Signal(int)
+    MIN_SIZE,DEFAULT_SIZE,MAX_SIZE=160,272,448
+
+    def __init__(self,pictures,grid,size):
+        super().__init__("roll",pictures);self.cover_size=max(self.MIN_SIZE,min(size,self.MAX_SIZE));self.wheel_remainder=0.
+        self.setAccessibleName("胶卷封面");self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.set_grid(grid)
+
+    def first_visible(self):
+        # The first slot can have side margins when the grid is distributed across the page.
+        return self.itemAt(QPoint(max(1,self.gridSize().width()//2),3)) or self.item(0)
+
+    def set_grid(self,on):
+        anchor=self.first_visible();self.grid_on=on
+        self.setViewMode(QListView.IconMode if on else QListView.ListMode)
+        self.setFlow(QListView.LeftToRight if on else QListView.TopToBottom);self.setWrapping(on)
+        self.setResizeMode(QListView.Adjust);self.setMovement(QListView.Static);self.setDragEnabled(False);self.setSelectionRectVisible(False)
+        self.fit_tiles()
+        if anchor:self.scrollToItem(anchor,QListView.PositionAtTop)
+
+    def set_cover_size(self,size,anchor=None):
+        size=max(self.MIN_SIZE,min(size,self.MAX_SIZE))
+        if size==self.cover_size:return
+        anchor=anchor or self.first_visible()
+        top=self.visualItemRect(anchor).top() if anchor else 0
+        self.cover_size=size;self.fit_tiles()
+        if anchor:
+            bar=self.verticalScrollBar();bar.setValue(bar.value()+self.visualItemRect(anchor).top()-top)
+        self.sizeChanged.emit(size)
+
+    def fit_tiles(self):
+        # Reserve the scrollbar gutter even before it appears so the number of columns stays stable.
+        width=max(1,self.contentsRect().width()-self.verticalScrollBar().sizeHint().width()-2)
+        w=min(width,self.cover_size) if self.grid_on else width
+        h=round(w*.54)+109 if self.grid_on else max(82,round(self.cover_size*.30)+26)
+        size=QSize(w,h);slot=QSize(width//max(1,width//w) if self.grid_on else w,h)
+        if self.tile!=size or self.gridSize()!=slot:
+            self.tile=size;self.setGridSize(slot);self.doItemsLayout()
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self,"cover_size"):self.fit_tiles()
+
+    def wheelEvent(self,event):
+        # Qt maps the physical Command key on macOS to ControlModifier (Ctrl on Windows).
+        if event.modifiers() & Qt.ControlModifier:
+            dy=event.pixelDelta().y()*.65 if event.pixelDelta().y() else event.angleDelta().y()*.20
+            if dy:
+                self.wheel_remainder+=dy;step=int(self.wheel_remainder);self.wheel_remainder-=step
+                self.set_cover_size(self.cover_size+step,self.itemAt(event.position().toPoint()))
+                event.accept();return
+        super().wheelEvent(event)
 
 
 class PhotoRows(QAbstractListModel):
@@ -386,9 +440,6 @@ class TilePainter(QStyledItemDelegate):
 
     def sizeHint(self,opt,index):
         tile=self.view.tile
-        if self.view.kind=="strip":
-            data=index.data(META) or {};ratio=data.get("aspect",1.)
-            return QSize(max(18,round((tile.height()-11)*ratio))+11,tile.height())
         if self.view.kind=="frame" and self.view.grid_on:return QSize(tile.width()-9,tile.height()-8)
         return tile
 
@@ -404,32 +455,39 @@ class TilePainter(QStyledItemDelegate):
         pix=self.pictures.get(data["pid"]);kind=view.kind;c=theme()
         if kind=="roll":
             rounded(p,rect,12,c.panel,c.accent if chosen or focused else c.edge if t>.3 else c.line)
-            portrait=data.get("aspect",1)<.92 and rect.width()>=300
-            if portrait:
+            portrait=view.grid_on and data["aspect"]<.92 and rect.width()>=310
+            if not view.grid_on:
+                image=QRectF(rect.x()+5,rect.y()+5,round(rect.height()*1.48),rect.height()-10)
+                x=image.right()+14;room=rect.right()-x-13;y=rect.center().y()-32
+                right=room>=460
+                name_width=room-173 if right else room
+                textline(p,QRectF(x,y,name_width,24),data["name"],c.ink,15,QFont.DemiBold)
+                date=QRectF(x+name_width+4,y,169,24) if right else QRectF(x,y+24,room,17)
+                date_text=data["date"] if right else data["date"]+"　·　"+data["caption"]
+                textline(p,date,date_text,c.muted,12,align=(Qt.AlignRight if right else Qt.AlignLeft)|Qt.AlignVCenter)
+                stock_y=y+(29 if right else 42)
+                textline(p,QRectF(x,stock_y,name_width,20),data["stock"] or "型号待补",c.accent,12,QFont.Medium)
+                if right:textline(p,QRectF(x+name_width+4,stock_y,169,20),data["caption"],c.muted,11,align=Qt.AlignRight|Qt.AlignVCenter)
+            elif portrait:
                 image=QRectF(rect.x()+7,rect.y()+7,rect.width()*.46,rect.height()-14)
-                x=image.right()+13;room=rect.right()-x-9;y=rect.center().y()-31
-            else:
-                image=rect.adjusted(6,6,-6,-85);x=rect.x()+13;room=rect.width()-26;y=image.bottom()+7
-            rounded(p,image,6,c.preview);picture(p,image,pix,False,6)
-            if portrait:
-                textline(p,QRectF(x,rect.top()+16,room,22),"ROLL  /  "+data["number"],c.muted,11,QFont.DemiBold,mono=True)
+                x=image.right()+12;room=rect.right()-x-9;y=rect.center().y()-35
+                textline(p,QRectF(x,rect.top()+15,room,19),data["date"],c.muted,11)
                 p.setFont(font(15,QFont.DemiBold));p.setPen(QColor(c.ink))
-                p.drawText(QRectF(x,y-21,room,66),Qt.AlignVCenter|Qt.TextWrapAnywhere,data["name"])
-                y+=46
+                p.drawText(QRectF(x,y,room,62),Qt.AlignVCenter|Qt.TextWrapAnywhere,data["name"])
+                y+=68
             else:
+                image=rect.adjusted(6,6,-6,-96);x=rect.x()+11;room=rect.width()-22;y=image.bottom()+4
+                textline(p,QRectF(x,y,room,17),data["date"],c.muted,11);y+=17
                 textline(p,QRectF(x,y,room,22),data["number"]+"   "+data["name"],c.ink,15,QFont.DemiBold);y+=23
-            if data.get("stock"):
-                badge=stock_icon(data.get("film_icon",""));offset=0
+            rounded(p,image,6,c.preview);picture(p,image,pix,False,6)
+            if view.grid_on:
+                badge=stock_icon(data["film_icon"]);offset=0
                 if not badge.isNull():badge.paint(p,QRectF(x,y+1,27,21).toRect());offset=32
-                textline(p,QRectF(x+offset,y,room-offset,22),data["stock"],c.accent,12,QFont.Medium)
-            textline(p,QRectF(x,y+25,room,18),data["caption"],c.muted,11)
+                textline(p,QRectF(x+offset,y,room-offset,22),data["stock"] or "型号待补",c.accent,12,QFont.Medium)
+                textline(p,QRectF(x,y+23,room,18),data["caption"],c.muted,11)
             if t>.02:
                 p.save();p.setOpacity(t);arr=QRectF(image.right()-42,image.bottom()-42,29,29)
                 rounded(p,arr,14,c.panel);icon("arrow",c.ink).paint(p,arr.adjusted(6,6,-6,-6).toRect());p.restore()
-        elif kind=="strip":
-            picture(p,rect,pix,False,0)
-            if t>.03 or focused:
-                p.setOpacity(max(t,.8 if focused else 0));p.setPen(QPen(QColor(c.accent),2));p.setBrush(Qt.NoBrush);p.drawRoundedRect(rect.adjusted(1,1,-1,-1),6,6)
         else:
             rounded(p,rect,7,c.selected if chosen else c.panel,c.accent if chosen or focused else c.edge if t>.3 else c.line,2 if chosen else 1)
             if view.grid_on:

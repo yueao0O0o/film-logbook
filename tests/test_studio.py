@@ -7,10 +7,11 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PIL import Image
-from PySide6.QtCore import QAbstractAnimation, QPoint, Qt, QTimer
+from PySide6.QtCore import QAbstractAnimation, QPoint, QSettings, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialogButtonBox, QMessageBox
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialogButtonBox, QLabel, QListView, QMessageBox
 
+from desktop import appearance
 from desktop.catalog import Catalog, detail_values
 from desktop.panels import fresh
 from desktop.timeline import month_num
@@ -33,6 +34,8 @@ class StudioTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();root=Path(self.tmp.name)
+        prefs=patch.object(appearance,"preferences",lambda:QSettings(str(root/"test.ini"),QSettings.IniFormat))
+        prefs.start();self.addCleanup(prefs.stop)
         self.lib=Catalog(root/"catalog")
         with self.lib.db() as db:
             for rid,(name,month) in enumerate((("A","2024-07"),("B","2025-01"),("C","")),1):
@@ -111,32 +114,61 @@ class StudioTests(unittest.TestCase):
         self.assertIn("待写入",w.wall.index(1).data(Qt.ToolTipRole));self.assertIn("待补：评分",w.wall.index(1).data(Qt.ToolTipRole))
 
     def test_home_covers_stay_stable_when_scrollbar_appears(self):
-        with self.lib.db() as db:db.execute("UPDATE photo SET listed=0 WHERE rid=3")
+        with self.lib.db() as db:
+            for rid in range(4,7):
+                db.execute("INSERT INTO roll(id,path,name) VALUES(?,?,?)",(rid,str(rid),f"新卷 {rid}"))
+                db.execute("INSERT INTO photo(rid,name,hier,flat) VALUES(?,'01.jpg','[]','[]')",(rid,))
         w=self.w;w.reload();bar=w.folders.verticalScrollBar()
         w.resize(1240,900);QTest.qWait(80)
-        self.assertEqual(w.folders.count(),2);self.assertEqual(bar.maximum(),0)
-        sizes=(w.folders.gridSize(),w.faves.gridSize())
-        w.resize(1240,640);QTest.qWait(80)
+        self.assertEqual(w.folders.count(),6);self.assertEqual(bar.maximum(),0)
+        size=w.folders.gridSize()
+        w.resize(1240,600);QTest.qWait(80)
         self.assertGreater(bar.maximum(),0)
-        self.assertEqual((w.folders.gridSize(),w.faves.gridSize()),sizes)
+        self.assertEqual(w.folders.gridSize(),size)
         w.resize(1240,810);QTest.qWait(100)
         changes=QSignalSpy(bar.rangeChanged);QTest.qWait(160)
         self.assertEqual(changes.count(),0)
 
-    def test_portrait_landscape_strip_and_independent_covers(self):
+    def test_cover_dates_use_roll_then_folder_and_five_star_filter_survives(self):
         w=self.w
         with self.lib.db() as c:
             c.execute("UPDATE photo SET rating=0");c.execute("UPDATE photo SET rating=5 WHERE id IN(1,2)")
+            c.execute("UPDATE roll SET name='202312-202401 测试',month='' WHERE id=1")
         for pid,size in ((1,(100,150)),(2,(150,100))):
             Image.new("RGB",size,"blue").save(self.lib.thumb(pid))
-        w.change_cover(1,2);w.change_cover(None,1);QTest.qWait(60)
-        self.assertEqual(w.folders.item(0).data(META)["pid"],2)
-        self.assertEqual(w.faves.index(0).data(Qt.UserRole),1)
-        a,b=(w.faves.visualRect(w.faves.index(i)) for i in (0,1))
-        self.assertEqual(a.height(),b.height());self.assertLess(a.width(),a.height());self.assertGreater(b.width(),b.height())
-        self.lib.stage([1],rating=3);w.reload()
-        self.assertEqual(w.faves.count(),1);self.assertEqual(w.faves.index(0).data(Qt.UserRole),2)
-        w.change_cover(None,None);self.assertEqual(w.folders.item(0).data(META)["pid"],2)
+        w.change_cover(1,2);covers=lambda:{w.folders.item(i).data(Qt.UserRole):w.folders.item(i).data(META) for i in range(w.folders.count())}
+        self.assertNotIn("五星选片",[q.text() for q in w.overview.findChildren(QLabel)])
+        self.assertEqual((covers()[1]["pid"],covers()[1]["date"],covers()[3]["date"]),(2,"2023-12 – 2024-01 · 目录","月份待补"))
+        self.lib.roll_notes(1,"2023-11","","","");w.reload();self.assertEqual(covers()[1]["date"],"2023-11")
+        press(w.cover_modes[False]);w.stars.setCurrentIndex(w.stars.findData(5));self.assertEqual(w.folders.count(),1)
+        self.assertEqual(covers()[1]["pid"],2);self.assertIn("2 张",covers()[1]["caption"])
+        QTest.mouseClick(w.folders.viewport(),Qt.LeftButton,pos=w.folders.visualItemRect(w.folders.item(0)).center())
+        self.assertEqual((w.scope,w.wall.count()),(1,2));press(w.back_btn);self.assertEqual(w.folders.viewMode(),QListView.ListMode)
+        self.assertEqual(w.stars.currentData(),5);w.change_cover(1,None);self.assertEqual(covers()[1]["pid"],1)
+
+    def test_cover_wheel_zooms_grid_and_list_but_plain_wheel_scrolls(self):
+        w=self.w;v=w.folders;bar=v.verticalScrollBar()
+        with self.lib.db() as db:
+            for rid in range(4,25):
+                db.execute("INSERT INTO roll(id,path,name) VALUES(?,?,?)",(rid,str(rid),f"卷 {rid}"))
+                db.execute("INSERT INTO photo(rid,name,hier,flat) VALUES(?,'01.jpg','[]','[]')",(rid,))
+        w.reload();self.app.processEvents()
+        def wheel(delta,modifier=Qt.NoModifier,pixels=0):
+            pos=v.viewport().mapTo(w,QPoint(90,45))
+            QTest.wheelEvent(w.windowHandle(),pos,QPoint(0,delta),QPoint(0,pixels),modifier);self.app.processEvents()
+        start=v.tile;wheel(-120);self.assertGreater(bar.value(),0);self.assertEqual(v.tile,start)
+        wheel(120,Qt.ControlModifier);self.assertGreater(v.tile.width(),start.width());self.assertEqual(v.cover_size,w.cover_zoom.value())
+        v.setCurrentRow(4);selected=v.currentItem().data(Qt.UserRole);press(w.cover_modes[False])
+        self.assertEqual(v.currentItem().data(Qt.UserRole),selected);self.assertEqual(v.viewMode(),QListView.ListMode)
+        rect0,rect1=(v.visualItemRect(v.item(i)) for i in (0,1))
+        self.assertEqual(rect0.left(),rect1.left());self.assertGreaterEqual(rect1.top(),rect0.bottom())
+        height=v.tile.height();wheel(0,Qt.ControlModifier,24);self.assertGreater(v.tile.height(),height)
+        remembered=v.cover_size;w.show_stats();w.home();self.assertEqual(v.cover_size,remembered)
+        second=Window(self.lib)
+        try:self.assertEqual((second.folders.grid_on,second.folders.cover_size),(False,remembered))
+        finally:second.close();second.deleteLater()
+        w.cover_zoom.setValue(v.MIN_SIZE);wheel(-120,Qt.ControlModifier);self.assertEqual(v.cover_size,v.MIN_SIZE)
+        w.cover_zoom.setValue(v.MAX_SIZE);wheel(120,Qt.ControlModifier);self.assertEqual(v.cover_size,v.MAX_SIZE)
 
     def test_custom_line_opens_only_rated_frames_and_keeps_unknown_month_in_detail(self):
         w=self.w;s=w.stats;pid=self.lib.save_panel(None,"每月均分",dict(fresh(),chart="line",dimension="month",metric="average"))

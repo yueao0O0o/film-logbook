@@ -189,6 +189,25 @@ class RollImportTests(unittest.TestCase):
         self.assertEqual(len(calls),2);self.assertEqual(len(self.w.rolls),2);self.assertEqual(self.w.byid[pid]["pending_rating"],5)
         self.assertEqual(self.w.all_tags["地点"]["京都"],{pid})
 
+    @unittest.skipUnless(os.environ.get("FILMLOG_TEST_EXIF") or shutil.which("exiftool"),"requires ExifTool")
+    def test_imported_aliases_keep_rolls_separate_but_group_in_filters_and_statistics(self):
+        from desktop.stocks import BW,SLIDE
+        names=("202601 A 富士400 诺日士","202602 B 富士C400 索尼翻拍","202603 C 富士花卉400 诺日士",
+               "202404 夜景 320T除碳卷 哈苏","202405 夜景 5203除碳 哈苏","202409 山间 柯达5294 尼康翻拍",
+               "202610 车展 柯达5222 尼康翻拍")
+        for name in names:
+            roll=self.scans/name;roll.mkdir();shutil.copyfile(self.a/"底片01.JPG",roll/"01.jpg");self.lib.scan(roll)
+        self.w.reload();w=self.w;self.assertEqual(w.folders.count(),7)
+        rolls={r["name"]:r for r in w.rolls}
+        self.assertEqual(rolls[names[5]]["film_kind"],SLIDE);self.assertEqual(rolls[names[6]]["film_kind"],BW)
+        w.show_stats();actual={r["key"]:r["m"]["rolls"] for r in w.stats.quantity.rows}
+        self.assertEqual((actual["Fujifilm C400"],actual["Fujifilm Superia Premium 400"],actual["Kodak VISION3 50D / 5203 · 除碳"]),(2,1,2))
+        model=w.filters["型号"];model.setCurrentIndex(model.findData("Fujifilm C400"))
+        self.assertEqual({p["rid"] for p in w.stats.visible_photos},{rolls[names[0]]["id"],rolls[names[1]]["id"]})
+        # Existing manual choices remain authoritative when reopening with new recognition rules.
+        rid=rolls[names[0]]["id"];self.lib.roll_notes(rid,"","","","","HP5")
+        reopened=Catalog(self.lib.root).snapshot()[0];self.assertEqual(next(r["film_model"] for r in reopened if r["id"]==rid),"Ilford HP5 Plus")
+
 
 if __name__ == "__main__":
     unittest.main()

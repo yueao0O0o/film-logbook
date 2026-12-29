@@ -43,7 +43,7 @@ class StockTests(unittest.TestCase):
         self.assertEqual(resolve("5219除碳","HP5"),resolve("HP5"))
 
     def test_photographer_named_future_stocks_with_no_icon(self):
-        names=("5294","XQ-88","My-X 100","实验青")
+        names=("6198","XQ-88","My-X 100","实验青")
         for base in names:
             raw="2026-07 上海 "+base+"除碳 扫描"
             aliases=marked_aliases([dict(name=raw,model_override="")])
@@ -52,10 +52,40 @@ class StockTests(unittest.TestCase):
             self.assertEqual((plain["film_icon"],treated["film_icon"]),("",""))
             self.assertEqual(resolve(raw,base,aliases=aliases),plain)
             self.assertEqual(resolve("",base+" · 除碳"),treated)
-        aliases=marked_aliases([dict(name="测试 5294除碳",model_override="")])
-        self.assertEqual(resolve("202407 152940",aliases=aliases)["film_model"],"")
+        aliases=marked_aliases([dict(name="测试 6198除碳",model_override="")])
+        self.assertEqual(resolve("202407 161980",aliases=aliases)["film_model"],"")
         for ambiguous in ("胶卷 除碳","202407 除碳","5219 + 5207 除碳"):
             self.assertEqual(resolve(ambiguous)["film_model"],"")
+
+    def test_lab_names_group_by_specific_stock_not_brand_speed_or_scanner(self):
+        groups={
+            "Fujifilm C400":("202601 A地 富士400 诺日士","富士 C400","fujifilm c400 日诺士1800N","Ｆｕｊｉ－４００"),
+            "Fujifilm Superia Premium 400":("202601 公园 富士花卉400 诺日士","Fuji Premium400","premium 400"),
+            "Fujifilm Superia X-TRA 400":("富士XTRA-400",),
+            "Kodak VISION3 500T / 5219":("柯达5219","kodak5219","5219","202612 海边 柯达5219 索尼翻拍"),
+            "Kodak Double-X 5222":("5222","202609 车展-家中-机场 柯达5222 尼康翻拍","202409Kodak5222SP3000"),
+            "Kodak Ektachrome 100D / 5294":("5294","202610 山景 柯达5294 索尼翻拍","Kodak Ektachrome 100D"),
+            "Kodak VISION3 50D / 5203 · 除碳":("202409 夜景 320T除碳卷 哈苏","Ｋｏｄａｋ３２０Ｔ（已去炭层）","5203除碳"),
+            "CineStill 800T":("800t","CineStill800T","cinestill 800 T"),
+            "CineStill 50D":("conestill50d 哈苏","cine still 50d"),
+            "Kodak Portra 400":("Portar400 哈苏x5","Porta 400","柯达炮塔400"),
+            "Kodak UltraMax 400":("柯达全能400",),
+            "Fomapan 100":("福马pan100 尼康翻拍",), "Fomapan 400":("福马 Pan400 翻拍",),
+            "Fomapan R 100":("福马R100 尼康","福马 R100"), "Ilford PAN 400":("伊尔福PAN400 诺日士",),
+            "Fujifilm Neopan Acros II 100":("富士AcrosⅡ 诺日士",), "Fujifilm Neopan Acros 100":("富士 Acros 100",),
+            "Fujifilm C200":("富士c200 日诺士1800N",),"Lucky Color 200":("乐凯200","乐凯C200","Lucky C200"),
+        }
+        for model,names in groups.items():
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(resolve(name)["film_model"],model)
+                    self.assertEqual(resolve(name)["film_icon"],model)
+        self.assertEqual(resolve("柯达5294")["film_kind"],SLIDE);self.assertEqual(resolve("5222")["film_kind"],BW)
+        self.assertEqual(resolve("800t除碳卷"),resolve("CineStill 800T · 除碳"))
+        for name in ("320T","320T未除碳","5218","152940","00005222","7882","202401 一次性胶卷 富士SP3000",
+                     "富士翻拍 ISO400","柯达400","Portra 401","Fomapan R100 + 柯达5294","富士 C200 + 乐凯 C200"):
+            with self.subTest(name=name):self.assertFalse(resolve(name)["film_icon"])
+        self.assertEqual(resolve("320T除碳","HP5"),resolve("HP5"))
 
 
 class PanelTests(unittest.TestCase):
@@ -105,12 +135,12 @@ class PanelTests(unittest.TestCase):
                 for i,name in ((1,"5219 除碳"),(2,"HP5")):
                     c.execute("INSERT INTO roll(id,name,path) VALUES(?,?,?)",(i,name,str(root/name)))
                     c.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(?,?,?,5,'[]','[]')",(i,i,"a.jpg"))
-            lib.set_cover(1,1);lib.set_first_favorite(2)
+            lib.set_cover(1,1)
             lib.roll_notes(1,"2024-07","","","","","")
             spec=dict(panels.fresh(),chart="pie",metric="five",dimension="model")
             pid=lib.save_panel(None,"五星构成",spec)
             reloaded=Catalog(root);rolls,photos=reloaded.snapshot()
-            self.assertEqual((rolls[0]["cover_pid"],rolls[0]["film_model"],reloaded.first_favorite()),(1,"Kodak VISION3 500T / 5219 · 除碳",2))
+            self.assertEqual((rolls[0]["cover_pid"],rolls[0]["film_model"]),(1,"Kodak VISION3 500T / 5219 · 除碳"))
             self.assertEqual(reloaded.panels(),[dict(id=pid,name="五星构成",spec=spec)])
             with self.assertRaises(ValueError):reloaded.set_cover(1,2)
             with self.assertRaises(ValueError):reloaded.save_panel(None,"五星构成",spec)
@@ -119,11 +149,7 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(lib.panels()[0]["name"],"按月回看")
             with lib.db() as c:c.execute("UPDATE photo SET listed=0 WHERE id=1")
             self.assertIsNone(lib.snapshot()[0][0]["cover_pid"])
-            with self.assertRaises(ValueError):lib.set_first_favorite(1)
-            lib.stage([2],rating=3)
-            with self.assertRaises(ValueError):lib.set_first_favorite(2)
-            reloaded.delete_panel(pid);reloaded.set_first_favorite(None)
-            self.assertEqual(lib.panels(),[]);self.assertIsNone(lib.first_favorite())
+            reloaded.delete_panel(pid);self.assertEqual(lib.panels(),[])
 
     def test_old_manual_base_keeps_treatment_but_new_explicit_choice_wins(self):
         with tempfile.TemporaryDirectory() as d:

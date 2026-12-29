@@ -49,10 +49,21 @@ def thumbnail(path):
     return "data:image/jpeg;base64," + base64.b64encode(preview_bytes(path)).decode("ascii")
 
 
-def folder_hints(name):
-    month = re.match(r"^((?:19|20)\d{2})[-_. ]?(0[1-9]|1[0-2])(?!\d)", name)
+_MONTH = r"((?:19|20)\d{2})[-_. ]?(0[1-9]|1[0-2])(?!\d)"
+_PERIOD = re.compile(r"^"+_MONTH+r"(?:\s*[-–—~～至到]\s*"+_MONTH+r")?")
+
+
+def folder_clues(name):
+    period = _PERIOD.match(name)
+    start = f"{period[1]}-{period[2]}" if period else ""
+    end = f"{period[3]}-{period[4]}" if period and period[3] else ""
     equipment = re.search(r"诺日士|哈苏|noritsu|hasselblad", name, re.IGNORECASE)
-    return ("-".join(month.groups()) if month else "", equipment.group() if equipment else "")
+    return start, end if end>start else "", equipment.group() if equipment else ""
+
+
+def folder_hints(name):
+    start,_,equipment=folder_clues(name)
+    return start,equipment
 
 
 def read_roll(folder, executable):

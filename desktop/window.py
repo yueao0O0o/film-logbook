@@ -1,6 +1,6 @@
 from collections import Counter, defaultdict
-from itertools import zip_longest
 from pathlib import Path
+import sys
 
 from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut, QPixmap
@@ -12,7 +12,7 @@ from . import appearance
 from .catalog import DETAIL_FIELDS,display_rating,labels
 from .roll_picker import RollFolderPicker
 from .statistics import Stats
-from .studio import META, Choice, Pages, PhotoTiles, Pictures, Tiles, Toast, Tween, action, fit, icon, label, reduced, stock_icon
+from .studio import META, Choice, Pages, PhotoTiles, Pictures, RollCovers, Tiles, Toast, Tween, action, fit, icon, label, reduced, stock_icon
 from .stocks import BY_NAME,KINDS,compact_model,marked_aliases,resolve
 from .tag_filters import TagFilters,tag_index
 from .viewer import Loupe, TagSheet
@@ -51,12 +51,11 @@ def read_library(lib,aspect):
     rolls,photos=lib.snapshot();by_roll=defaultdict(list)
     for p in photos:by_roll[p["rid"]].append(p)
     covers={r["cover_pid"] or max(by_roll[r["id"]],key=display_rating)["id"] for r in rolls if r["id"] in by_roll}
-    covers.update(p["id"] for p in photos if display_rating(p)==5)
     byid={p["id"]:p for p in photos}
     for pid in covers:byid[pid]["preview_aspect"]=aspect(pid)
     written=tag_index(photos)
     return dict(rolls=rolls,photos=photos,byid=byid,rollmap={r["id"]:r for r in rolls},
-                by_roll=by_roll,first_favorite=lib.first_favorite(),written_tags=written,
+                by_roll=by_roll,written_tags=written,
                 all_tags=tag_index(photos,True) if any(p["pending"] for p in photos) else written,
                 counts={"missing":sum(bool(p["missing"]) for p in photos),"dirty":sum(pending(p) for p in photos)})
 
@@ -132,22 +131,26 @@ class Window(QMainWindow):
         ov.addWidget(label("FILM ARCHIVE   /   COLLECTION","kicker"))
         line=QHBoxLayout();ov.addLayout(line);self.ovtitle=label("胶卷片库","title");line.addWidget(self.ovtitle)
         line.addStretch();line.addWidget(action("全部照片",lambda:self.open_gallery(),"arrow","quiet"))
-        self.ovmeta=label("","subtle");ov.addWidget(self.ovmeta);ov.addSpacing(6)
-        self.folders=Tiles("roll",self.pictures);self.folders.setViewMode(QListView.IconMode);self.folders.setResizeMode(QListView.Adjust)
-        self.folders.setMovement(QListView.Static);self.folders.setAccessibleName("胶卷封面");self.folders.setSelectionRectVisible(False)
-        self.folders.itemClicked.connect(self.activate_folder);self.folders.itemActivated.connect(self.activate_folder);ov.addWidget(self.folders,3)
+        self.cover_prefs=appearance.preferences()
+        grid=self.cover_prefs.value("library/coverView","grid")!="list"
+        size=self.cover_prefs.value("library/coverSize",RollCovers.DEFAULT_SIZE,type=int)
+        self.folders=RollCovers(self.pictures,grid,size)
+        tools=QHBoxLayout();ov.addLayout(tools);self.ovmeta=label("","subtle");tools.addWidget(self.ovmeta);tools.addStretch()
+        self.cover_modes={}
+        for on,name,glyph in ((True,"宫格","grid"),(False,"列表","list")):
+            b=action(name,lambda checked=on:self.set_cover_view(checked),glyph,"segment");b.setCheckable(True);b.setChecked(grid==on)
+            b.setAccessibleName("胶卷片库"+name+"视图");tools.addWidget(b);self.cover_modes[on]=b
+        tools.addSpacing(6);tools.addWidget(label("封面大小","muted"))
+        self.cover_zoom=QSlider(Qt.Horizontal);self.cover_zoom.setRange(RollCovers.MIN_SIZE,RollCovers.MAX_SIZE)
+        self.cover_zoom.setValue(self.folders.cover_size);self.cover_zoom.setAccessibleName("胶卷封面大小");self.cover_zoom.setMaximumWidth(132)
+        tip=("⌘" if sys.platform=="darwin" else "Ctrl")+" + 滚轮缩放胶卷封面"
+        self.cover_zoom.setToolTip(tip);tools.addWidget(self.cover_zoom);ov.addSpacing(4)
+        self.cover_zoom.valueChanged.connect(self.folders.set_cover_size)
+        self.folders.sizeChanged.connect(self.cover_zoom.setValue)
+        self.folders.sizeChanged.connect(lambda v:self.cover_prefs.setValue("library/coverSize",v))
+        self.folders.itemClicked.connect(self.activate_folder);self.folders.itemActivated.connect(self.activate_folder);ov.addWidget(self.folders,1)
         self.folders.setContextMenuPolicy(Qt.CustomContextMenu);self.folders.customContextMenuRequested.connect(self.roll_menu)
-        self.empty_info=label("","subtle");ov.addWidget(self.empty_info)
-        self.fav_section=QWidget();fav=QVBoxLayout(self.fav_section);fav.setContentsMargins(0,14,0,0);fav.setSpacing(5)
-        fl=QHBoxLayout();fl.addWidget(label("五星选片","sectionTitle"));fl.addStretch();self.fav_info=label("","muted");fl.addWidget(self.fav_info)
-        fl.addWidget(action("更换首图…",lambda:self.choose_cover(None),tone="quiet"));fav.addLayout(fl)
-        self.faves=PhotoTiles("strip",self.pictures,lambda p:{"pid":p["id"],"aspect":p["preview_aspect"]})
-        self.faves.setViewMode(QListView.IconMode);self.faves.setMovement(QListView.Static);self.faves.setWrapping(False)
-        self.faves.setFlow(QListView.LeftToRight);self.faves.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.faves.setAccessibleName("五星照片")
-        self.faves.clicked.connect(lambda item:self.detail(item.data(Qt.UserRole),self.faves))
-        self.faves.activated.connect(lambda item:self.detail(item.data(Qt.UserRole),self.faves));fav.addWidget(self.faves)
-        self.faves.setContextMenuPolicy(Qt.CustomContextMenu);self.faves.customContextMenuRequested.connect(lambda pos:self.menu_at(pos,self.faves))
-        ov.addWidget(self.fav_section);ov.addStretch(1)
+        self.empty_info=label("","subtle");self.empty_info.setAlignment(Qt.AlignCenter);ov.addWidget(self.empty_info,1)
         self.pages.addWidget(self.overview)
         self.gallery=QWidget();g=QVBoxLayout(self.gallery);g.setContentsMargins(0,0,0,0);g.setSpacing(8)
         self.gkicker=label("CONTACT SHEET   /   底片索引","kicker");g.addWidget(self.gkicker)
@@ -193,7 +196,7 @@ class Window(QMainWindow):
         self.sheet=TagSheet(self.host);self.sheet.apply_requested.connect(self.stage_sheet);self.sheet.revealed.connect(self.loupe.reserve_for_sheet)
         self.sheet.roll_requested.connect(self.roll_notes)
         self.toast=Toast(self.host)
-        self.host.installEventFilter(self);self.overview.installEventFilter(self);self.wall.viewport().installEventFilter(self)
+        self.host.installEventFilter(self);self.wall.viewport().installEventFilter(self)
         self.back_key=QShortcut(QKeySequence("Alt+Left"),self);self.back_key.activated.connect(self.go_back)
         self.statusBar().setSizeGripEnabled(False);self.statusBar().hide()
         self.statusBar().messageChanged.connect(lambda txt:self.statusBar().setVisible(bool(txt)))
@@ -245,7 +248,6 @@ class Window(QMainWindow):
             if obj is self.host:
                 self.loupe.setGeometry(self.host.rect());self.sheet.setGeometry(self.host.rect());self.toast.place()
                 if hasattr(self,"counts") and self._compact!=(self.width()<950):self.layout_rail()
-            elif obj is self.overview:self.size_covers()
             elif obj is self.wall.viewport() and not self.grid_on and event.oldSize().width()!=event.size().width():
                 QTimer.singleShot(0,self.size_frames)
         return super().eventFilter(obj,event)
@@ -345,39 +347,29 @@ class Window(QMainWindow):
         if frames is not self.photos:
             by_roll=defaultdict(list)
             for p in frames:by_roll[p["rid"]].append(p)
-        offset=self.folders.verticalScrollBar().value();self.folders.clear();favorite_groups=[]
+        offset=self.folders.verticalScrollBar().value();self.folders.clear()
         for i,r in enumerate(self.rolls,1):
             ps=by_roll.get(r["id"],[])
             if not ps:continue
             count=len(ps);missing=sum(bool(p["missing"]) for p in ps);dirty=sum(pending(p) for p in ps)
             pid=r["cover_pid"] or max(ps,key=display_rating)["id"]
-            fav=[p for p in ps if display_rating(p)==5];favorite_groups.append(fav[1:]+fav[:1])
             desc=f"{count} 张照片　·　待补资料 {missing}"
             if dirty:desc+=f"　·　待写入 {dirty}"
             item=QListWidgetItem(r["name"]);item.setData(Qt.UserRole,r["id"])
             ratio=self.byid[pid].get("preview_aspect") or self.pictures.aspect(pid)
-            item.setData(META,dict(pid=pid,name=r["name"],number=f"{i:02d}",caption=desc,aspect=ratio,
+            date=r["month"] or (r["hint"]+(" – "+r["hint_end"] if r["hint_end"] else "")+" · 目录" if r["hint"] else "月份待补")
+            item.setData(META,dict(pid=pid,name=r["name"],number=f"{i:02d}",caption=desc,date=date,aspect=ratio,
                                    stock=r["film_model"] or r["film_kind"],film_icon=r["film_icon"]))
-            item.setToolTip("\n".join(v for v in (r["name"],r["film_kind"],r["film_model"],desc,"右键可更换封面") if v));self.folders.addItem(item)
+            info="\n".join(v for v in (r["name"],date,r["film_kind"],r["film_model"],desc) if v)
+            item.setData(Qt.AccessibleTextRole,info);item.setToolTip(info+"\n右键可更换封面");self.folders.addItem(item)
         self.ovmeta.setText(f"共 {self.folders.count()} 卷，{len(frames)} 张照片")
         self.empty_info.setVisible(not frames);self.empty_info.setText("点「添加胶卷」选择一个或多个文件夹，每个文件夹是一卷。" if not self.rolls else "没有符合当前筛选的照片。")
-        favorites=[p for batch in zip_longest(*favorite_groups) for p in batch if p]
-        if self.first_favorite:favorites.sort(key=lambda p:p["id"]!=self.first_favorite)
-        self.faves.source.replace(favorites)
-        self.fav_info.setText(f'{self.faves.count()} 张  ·  点击浏览');self.fav_section.setVisible(bool(self.faves.count()))
-        self.size_covers();self.folders.verticalScrollBar().setValue(offset)
+        self.folders.setVisible(bool(frames));self.folders.doItemsLayout();self.folders.verticalScrollBar().setValue(offset)
 
-    def size_covers(self):
-        if self.pages.currentWidget() is not self.overview:return
-        # Size from the page, reserving the scrollbar gutter even when the bar is hidden.
-        width=max(228,self.overview.contentsRect().width()-self.folders.verticalScrollBar().sizeHint().width()-3)
-        cols=max(1,min(4,self.folders.count(),width//310))
-        tile=min(550,width//cols);h=min(273,max(150,round(tile*.49)))+84
-        if self.folders.tile!=QSize(tile,h):self.folders.set_tile(tile,h)
-        rows=(self.folders.count()+cols-1)//cols
-        self.folders.setMaximumHeight(max(1,h*rows+4));self.folders.setMinimumHeight(min(h,max(100,self.overview.height()//4)) if rows else 0)
-        fw=max(122,min(183,width//6));fh=round(fw*.69);self.faves.setFixedHeight(fh+13)
-        if self.faves.tile!=QSize(fw,fh):self.faves.set_tile(fw,fh)
+    def set_cover_view(self,grid):
+        for on,button in self.cover_modes.items():button.setChecked(on==grid)
+        if grid==self.folders.grid_on:return
+        self.folders.set_grid(grid);self.cover_prefs.setValue("library/coverView","grid" if grid else "list")
 
     def activate_folder(self,item):
         if self.pages.currentWidget() is self.overview:self.open_gallery(item.data(Qt.UserRole))
@@ -465,23 +457,18 @@ class Window(QMainWindow):
         self.pickhint.setVisible(not ids and self.wall.count()>0);self.edit_btn.setVisible(bool(ids));self.ai_btn.setVisible(len(ids)==1)
         self.discard_btn.setVisible(dirty);self.write_btn.setVisible(dirty)
 
-    def menu_at(self,pos,view=None):
-        view=view or self.wall;item=view.indexAt(pos)
+    def menu_at(self,pos):
+        item=self.wall.indexAt(pos)
         if not item.isValid():return
         pid=item.data(Qt.UserRole);m=QMenu(self);a=m.addAction("查看这张照片");b=m.addAction("补充这张照片的资料…")
         cover=m.addAction("设为本卷封面")
-        first=m.addAction("设为五星选片首图") if display_rating(self.byid[pid])==5 else None
-        chosen=m.exec(view.viewport().mapToGlobal(pos))
-        if chosen==a:self.detail(pid,view)
+        chosen=m.exec(self.wall.viewport().mapToGlobal(pos))
+        if chosen==a:self.detail(pid)
         elif chosen==b:self.edit([pid])
         elif chosen==cover:self.change_cover(self.byid[pid]["rid"],pid)
-        elif first and chosen==first:self.change_cover(None,pid)
 
     def change_cover(self,rid,pid):
-        if rid is None:
-            self.lib.set_first_favorite(pid);message="已恢复五星选片顺序" if pid is None else "已更换五星选片首图"
-        else:
-            self.lib.set_cover(rid,pid);message="已恢复自动封面" if pid is None else "已更换本卷封面"
+        self.lib.set_cover(rid,pid);message="已恢复自动封面" if pid is None else "已更换本卷封面"
         self.reload();self.toast.notify(message)
 
     def roll_menu(self,pos):
@@ -494,18 +481,17 @@ class Window(QMainWindow):
         elif chosen==auto:self.change_cover(rid,None)
 
     def choose_cover(self,rid):
-        favorites=rid is None;current=self.first_favorite if favorites else self.rollmap[rid]["cover_pid"]
-        d=QDialog(self);d.setWindowTitle("更换五星选片首图" if favorites else "更换胶卷封面");d.resize(730,540);box=QVBoxLayout(d)
-        box.addWidget(label("五星选片" if favorites else self.rollmap[rid]["name"],"sectionTitle"))
-        box.addWidget(label("选择排在最前的一张五星照片，其他选片保留" if favorites else "选择一张本卷照片，或恢复按星级自动选片","muted"))
+        current=self.rollmap[rid]["cover_pid"]
+        d=QDialog(self);d.setWindowTitle("更换胶卷封面");d.resize(730,540);box=QVBoxLayout(d)
+        box.addWidget(label(self.rollmap[rid]["name"],"sectionTitle"))
+        box.addWidget(label("选择一张本卷照片，或恢复按星级自动选片","muted"))
         view=Tiles("frame",self.pictures);view.setViewMode(QListView.IconMode);view.setMovement(QListView.Static)
         view.setResizeMode(QListView.Adjust);view.set_tile(162,157);box.addWidget(view,1)
-        candidates=[p for p in self.photos if display_rating(p)==5] if favorites else [p for p in self.photos if p["rid"]==rid]
-        for p in candidates:
+        for p in self.by_roll[rid]:
             item=QListWidgetItem(p["name"]);item.setData(Qt.UserRole,p["id"]);item.setData(META,frame_info(p));view.addItem(item)
             if p["id"]==current:view.setCurrentItem(item)
         buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
-        restore=buttons.addButton("恢复自动",QDialogButtonBox.ResetRole);ok=buttons.button(QDialogButtonBox.Ok);ok.setText("设为首图" if favorites else "设为封面")
+        restore=buttons.addButton("恢复自动",QDialogButtonBox.ResetRole);ok=buttons.button(QDialogButtonBox.Ok);ok.setText("设为封面")
         buttons.button(QDialogButtonBox.Cancel).setText("取消");ok.setEnabled(bool(view.currentItem()))
         view.itemSelectionChanged.connect(lambda:ok.setEnabled(bool(view.selectedItems())));view.itemDoubleClicked.connect(lambda _:d.accept())
         restore.clicked.connect(lambda:d.done(2));buttons.accepted.connect(d.accept);buttons.rejected.connect(d.reject);box.addWidget(buttons)
@@ -513,21 +499,20 @@ class Window(QMainWindow):
         if result==2:self.change_cover(rid,None)
         elif result==QDialog.Accepted and view.currentItem():self.change_cover(rid,view.currentItem().data(Qt.UserRole))
 
-    def detail(self,pid,view=None):
+    def detail(self,pid):
         if self.loupe.isVisible():return
-        view=view or self.wall;seq=[p["id"] for p in view.source.frames]
+        view=self.wall;seq=[p["id"] for p in view.source.frames]
         def anchor(photo_id,returning):
-            # A saved draft can remove the frame from this queue or the favorites strip.
+            # A saved draft can remove the frame from this queue.
             pos=next((i for i,p in enumerate(view.source.frames) if p["id"]==photo_id),None)
             if pos is None:return QRectF()
             item=view.index(pos)
             if returning:
-                if view is self.wall and len(self.ids())<=1:view.setCurrentIndex(item)
+                if len(self.ids())<=1:view.setCurrentIndex(item)
                 view.scrollTo(item,QAbstractItemView.EnsureVisible)
             rect=view.visualRect(item).adjusted(5,5,-8,-8)
-            if view is self.wall:
-                if self.grid_on:rect=view.visualRect(item).adjusted(4,6,-4,-47)
-                else:rect.setWidth(min(120,round(rect.height()*1.45)))
+            if self.grid_on:rect=view.visualRect(item).adjusted(4,6,-4,-47)
+            else:rect.setWidth(min(120,round(rect.height()*1.45)))
             origin=view.viewport().mapTo(self.host,rect.topLeft())
             return fit(QRectF(origin.x(),origin.y(),rect.width(),rect.height()),self.pictures.get(photo_id))
         self.loupe.show_photo(seq,pid,self.byid,self.rollmap,anchor)

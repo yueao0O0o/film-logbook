@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from tools.make_trial import META, folder_hints, preview_bytes, strings
+from tools.make_trial import META, folder_clues, preview_bytes, strings
 from .stocks import inherited_model,marked_aliases,resolve
 
 
@@ -115,8 +115,6 @@ class Catalog:
                 pid INTEGER PRIMARY KEY, revision TEXT, stamp INTEGER, vector BLOB);
               CREATE TABLE IF NOT EXISTS roll_display(
                 rid INTEGER PRIMARY KEY, cover_pid INTEGER, model_override TEXT DEFAULT '', kind_override TEXT DEFAULT '');
-              CREATE TABLE IF NOT EXISTS library_display(
-                id INTEGER PRIMARY KEY CHECK(id=1), five_star_pid INTEGER);
               CREATE TABLE IF NOT EXISTS stat_panel(
                 id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, spec TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS stat_overview(
@@ -225,7 +223,7 @@ class Catalog:
             photos = [dict(r) for r in c.execute("SELECT * FROM photo WHERE listed=1 ORDER BY rid,name")]
         aliases=marked_aliases(rolls)
         for r in rolls:
-            r["hint"], r["device_hint"] = folder_hints(r["name"])
+            r["hint"], r["hint_end"], r["device_hint"] = folder_clues(r["name"])
             r.update(resolve(r["name"],r["model_override"],r["kind_override"],aliases))
         by_roll = {r["id"]:r for r in rolls}
         for p in photos:
@@ -239,18 +237,6 @@ class Catalog:
             if pid is not None and not c.execute("SELECT 1 FROM photo WHERE id=? AND rid=? AND listed=1",(pid,rid)).fetchone():
                 raise ValueError("只能选择这一卷中仍在片库的照片")
             c.execute("INSERT INTO roll_display(rid,cover_pid) VALUES(?,?) ON CONFLICT(rid) DO UPDATE SET cover_pid=excluded.cover_pid",(rid,pid))
-
-    def first_favorite(self):
-        with self.db() as c:
-            row=c.execute("SELECT five_star_pid FROM library_display WHERE id=1").fetchone()
-            return row[0] if row else None
-
-    def set_first_favorite(self,pid):
-        with self.db() as c:
-            if pid is not None:
-                p=c.execute("SELECT rating,pending_rating FROM photo WHERE id=? AND listed=1",(pid,)).fetchone()
-                if not p or display_rating(p)!=5:raise ValueError("请选择片库中的五星照片")
-            c.execute("INSERT INTO library_display(id,five_star_pid) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET five_star_pid=excluded.five_star_pid",(pid,))
 
     def panels(self):
         from .panels import load_spec
