@@ -2,12 +2,13 @@ from collections import Counter
 from itertools import zip_longest
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSettings, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidgetItem,
     QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget, QFrame, QApplication)
 
+from . import appearance
 from .catalog import DETAIL_FIELDS,display_rating,labels
 from .roll_picker import RollFolderPicker
 from .statistics import Stats
@@ -85,7 +86,15 @@ class Window(QMainWindow):
         rail.addStretch()
         self.add_btn=nav("添加胶卷",self.choose_folder,"plus",False);self.add_btn.setObjectName("addRoll");self.add_btn.setIcon(icon("plus","#302721"))
         spacer=QWidget();spacer.setObjectName("railLine");spacer.setFixedHeight(1);rail.addSpacing(9);rail.addWidget(spacer);rail.addSpacing(5)
-        self.motion_btn=nav("减少动态效果",self.toggle_motion,"motion");self.motion_btn.setChecked(reduced())
+        self.settings_btn=nav("设置",None,"settings",False);self.settings_btn.setObjectName("settingsButton")
+        menu=QMenu(self.settings_btn);self.settings_btn.setMenu(menu)
+        modes=QActionGroup(menu)
+        for mode,name in (("light","日间模式"),("dark","夜间模式")):
+            item=menu.addAction(name);item.setData(mode);item.setCheckable(True);modes.addAction(item)
+            item.setChecked(appearance.theme().mode==mode)
+        modes.triggered.connect(self.select_appearance)
+        menu.addSeparator();motion=menu.addAction("减少动态效果");motion.setCheckable(True);motion.setChecked(reduced())
+        motion.toggled.connect(self.toggle_motion)
         self.local_info=label("","railSmall");rail.addWidget(self.local_info)
         self.work=QWidget();base.addWidget(self.work,1);outer=QVBoxLayout(self.work);outer.setContentsMargins(26,17,26,15);outer.setSpacing(9)
         top=QHBoxLayout();outer.addLayout(top);self.back_btn=action("返回",self.go_back,"back","quiet");top.addWidget(self.back_btn)
@@ -160,7 +169,7 @@ class Window(QMainWindow):
         self.pickhint=label("双击看大图  ·  拖动空白处可框选","muted");gl.addWidget(self.pickhint)
         self.edit_btn=action("补资料",lambda:self.edit(self.ids()),"tag")
         self.ai_btn=action("主题建议",self.theme_suggestions,"spark");self.discard_btn=action("撤销草稿",self.discard_drafts,tone="quiet")
-        self.write_btn=action("写入元数据",self.write,"check","primary","#ffffff")
+        self.write_btn=action("写入元数据",self.write,"check","primary")
         for b in (self.edit_btn,self.ai_btn,self.discard_btn,self.write_btn):gl.addWidget(b)
         self.pages.addWidget(self.gallery)
         self.stats=Stats(self.lib);self.stats.drill.connect(lambda name,ids:self.open_gallery(title=name,ids=ids))
@@ -220,9 +229,16 @@ class Window(QMainWindow):
                 QTimer.singleShot(0,self.size_frames)
         return super().eventFilter(obj,event)
 
-    def toggle_motion(self):
-        enabled=self.motion_btn.isChecked();QApplication.instance().setProperty("reduceMotion",enabled)
-        QSettings("FilmLogbook","Studio").setValue("reduceMotion",enabled)
+    def select_appearance(self,item):
+        mode=item.data()
+        if mode==appearance.theme().mode:return
+        self.pages.veil.clear()
+        appearance.apply_theme(QApplication.instance(),mode)
+        appearance.preferences().setValue("appearance",mode)
+
+    def toggle_motion(self,enabled):
+        QApplication.instance().setProperty("reduceMotion",enabled)
+        appearance.preferences().setValue("reduceMotion",enabled)
         if enabled:self.pages.veil.clear()
 
     def toggle_filters(self):

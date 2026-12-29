@@ -2,7 +2,7 @@ import argparse
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
-from desktop import __version__
+from desktop import __version__, appearance
 from desktop.catalog import Catalog, resource
 from desktop.studio import setup
 from desktop.window import Window
@@ -30,7 +30,10 @@ def main():
         return 0
     app=application();window=Window(lib);window.show()
     if args.smoke_test:
-        window.show_stats();window.quick("missing")
+        # Render both appearances from the packaged app without changing saved preferences.
+        window.show_stats();window.grab()
+        appearance.apply_theme(app,"light" if appearance.theme().mode=="dark" else "dark")
+        window.grab();window.quick("missing")
         first=next((p for p in window.photos if p["missing"]),None)
         if first:window.edit([first["id"]])
         QTimer.singleShot(300,app.quit)

@@ -100,7 +100,7 @@ class PanelEditor(QDialog):
         self.switch=ChartSwitch();self.switch.chosen.connect(self.set_chart);preview.addWidget(self.switch);box.addLayout(preview)
         self.preview_chart=GroupChart(interactive=False);viewport=chart_scroll(self.preview_chart);viewport.setMinimumHeight(110);box.addWidget(viewport,1)
         self.message=label("","muted");box.addWidget(self.message)
-        footer=QHBoxLayout();footer.addStretch();footer.addWidget(action("取消",self.reject));self.save_btn=action("保存面板",self.save,"check","primary","#ffffff")
+        footer=QHBoxLayout();footer.addStretch();footer.addWidget(action("取消",self.reject));self.save_btn=action("保存面板",self.save,"check","primary")
         footer.addWidget(self.save_btn);box.addLayout(footer)
         for group in spec["groups"]:self.add_group(group)
         self.join.currentIndexChanged.connect(self.changed);self.preview();self.name.setFocus()

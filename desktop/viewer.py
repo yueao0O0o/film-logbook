@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QGraphicsOpacity
                                QHBoxLayout, QScrollArea, QVBoxLayout, QWidget)
 
 from .catalog import DETAIL_FIELDS, DETAIL_TAGS, detail_values, display_rating, labels, photo_edits
+from .appearance import theme
 from .stocks import BY_NAME, KINDS
 from .studio import Choice, Tween, action, fit, label, picture, stock_icon
 
@@ -42,7 +43,7 @@ class TagSheet(Overlay):
         self.only_missing=QCheckBox("只补空项，保留每张照片已有的资料");box.addWidget(self.only_missing)
         self.scroll=QScrollArea();self.scroll.setFrameShape(QFrame.NoFrame);self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet("QScrollArea,QWidget#noteFields {background:#fffefa;border:0}")
+        self.scroll.setObjectName("panelScroll")
         body=QWidget();body.setObjectName("noteFields");form=QVBoxLayout(body);form.setContentsMargins(0,3,7,3);form.setSpacing(6)
         self.scroll.setWidget(body);box.addWidget(self.scroll,1)
         self.inputs={};self.states={}
@@ -63,7 +64,7 @@ class TagSheet(Overlay):
         self.extra_value=Choice();self.extra_value.setEditable(True);self.extra_value.setInsertPolicy(Choice.NoInsert)
         self.extra_value.setAccessibleName("其他标签值");ex.addWidget(self.extra_value,1);form.addWidget(self.extra);self.extra.hide();form.addStretch()
         note=label("暂存只改照片草稿；到「待写入」确认后才会修改原片。","muted");note.setWordWrap(True);box.addWidget(note)
-        self.save=action("暂存草稿",self.submit,"check","primary","#ffffff");box.addWidget(self.save)
+        self.save=action("暂存草稿",self.submit,"check","primary");box.addWidget(self.save)
         self.extra_category.currentIndexChanged.connect(self.extra_choices);self.extra_value.editTextChanged.connect(self.can_apply)
         self.only_missing.toggled.connect(self.can_apply)
         self.stars.currentIndexChanged.connect(self.can_apply);self.hide()
@@ -167,26 +168,15 @@ class Loupe(Overlay):
         self.move_anim=Tween(self,self.set_amount);self.swap_anim=Tween(self,self.set_mix)
         self.info_anim=Tween(self,self.set_info_amount)
         self.setFocusPolicy(Qt.StrongFocus);self.hide()
-        self.setStyleSheet("""
-        QWidget#loupeChrome {background:transparent}
-        QWidget#loupeChrome QLabel {background:transparent;color:#f5f3e9}
-        QWidget#loupeChrome QLabel#small {color:#b2b8aa;font-size:12px}
-        QWidget#loupeChrome QPushButton {background:#2d332d;color:#eeeede;border:1px solid #444b42;border-radius:7px;padding:6px 9px}
-        QWidget#loupeChrome QPushButton:hover {background:#434b42}
-        QWidget#loupeChrome QPushButton:disabled {color:#8d9488;border-color:#353b35}
-        QFrame#loupeInfo {background:#242b25;border:1px solid #3d483d;border-radius:10px}
-        QFrame#loupeInfo QLabel {color:#e0e5d8;background:transparent}
-        QFrame#loupeInfo QLabel#muted {color:#b8c2b2}
-        """)
         self.top=QWidget(self);self.top.setObjectName("loupeChrome");top=QHBoxLayout(self.top);top.setContentsMargins(0,0,0,0)
-        self.back=action("返回",self.leave,"back",color="#e3e7da");top.addWidget(self.back)
+        self.back=action("返回",self.leave,"back");top.addWidget(self.back)
         top.addSpacing(9);self.title=label();top.addWidget(self.title);top.addStretch();self.position=label("","small");top.addWidget(self.position)
         self.bottom=QWidget(self);self.bottom.setObjectName("loupeChrome");bar=QHBoxLayout(self.bottom);bar.setContentsMargins(0,0,0,0)
-        self.prev=action("",lambda:self.advance(-1),"left",color="#eaebde");self.prev.setAccessibleName("上一张");self.prev.setToolTip("上一张  ←")
-        self.next=action("",lambda:self.advance(1),"chevron",color="#eaebde");self.next.setAccessibleName("下一张");self.next.setToolTip("下一张  →")
+        self.prev=action("",lambda:self.advance(-1),"left");self.prev.setAccessibleName("上一张");self.prev.setToolTip("上一张  ←")
+        self.next=action("",lambda:self.advance(1),"chevron");self.next.setAccessibleName("下一张");self.next.setToolTip("下一张  →")
         bar.addWidget(self.prev);bar.addWidget(self.next);bar.addSpacing(7);self.stars=label();bar.addWidget(self.stars);bar.addStretch()
-        self.info_btn=action("资料",self.toggle_info,"info",color="#e3e7da");self.info_btn.setCheckable(True);bar.addWidget(self.info_btn)
-        bar.addWidget(action("补资料",self.start_edit,"tag",color="#e3e7da"))
+        self.info_btn=action("资料",self.toggle_info,"info");self.info_btn.setCheckable(True);bar.addWidget(self.info_btn)
+        bar.addWidget(action("补资料",self.start_edit,"tag"))
         self.info=QFrame(self);self.info.setObjectName("loupeInfo");ib=QVBoxLayout(self.info);ib.setContentsMargins(16,18,16,15)
         ib.addWidget(label("照片资料","sectionTitle"))
         film=QHBoxLayout();self.stock_mark=label();film.addWidget(self.stock_mark)
@@ -253,14 +243,15 @@ class Loupe(Overlay):
         self.swap_anim.run(0,1,125,lambda:setattr(self,"old",QPixmap()));self.setFocus()
 
     def paintEvent(self,e):
-        p=QPainter(self);t=self.amount;p.fillRect(self.rect(),QColor(19,23,20,round(255*t)))
+        p=QPainter(self);t=self.amount;canvas=QColor(theme().canvas)
+        fade=QColor(canvas);fade.setAlphaF(t);p.fillRect(self.rect(),fade)
         room=QRectF(22,65,max(10,self.width()-44-max(self.sheet_width,265*self.info_amount)),max(10,self.height()-138))
         target=fit(room,self.pix);start=self.origin
         if start.isEmpty():start=QRectF(target.center().x()-12,target.center().y()-12,24,24)
         dest=QRectF(*(a+(b-a)*t for a,b in zip(start.getRect(),target.getRect())))
         p.setOpacity(min(1,.32+t*1.4))
         if self.mix<1 and not self.old.isNull():
-            picture(p,room,self.old);p.setOpacity(self.mix);p.fillRect(room,QColor(19,23,20))
+            picture(p,room,self.old);p.setOpacity(self.mix);p.fillRect(room,canvas)
         picture(p,dest,self.pix);p.end()
 
     def keyPressEvent(self,e):

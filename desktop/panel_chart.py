@@ -5,9 +5,8 @@ from PySide6.QtWidgets import (QAbstractItemView,QFrame,QHBoxLayout,QHeaderView,
 from . import panels as model
 from .stat_controls import ChartSwitch,scope_text
 from .stocks import compact_model
-from .studio import ACCENT,INK,LINE,MUTED,PANEL,action,label,rounded,stock_icon,textline
-
-COLORS=("#a85233","#54715c","#597d91","#c19a54","#846480","#5d897e","#9b7760","#757e4e")
+from .appearance import theme
+from .studio import action,label,rounded,stock_icon,textline
 
 
 class GroupChart(QWidget):
@@ -38,45 +37,45 @@ class GroupChart(QWidget):
             {"pie":self.pie,"line":self.line,"bar":self.columns,"rank":self.bars}[self.spec["chart"]](p)
         finally:p.end()
 
-    def empty(self,p,msg):textline(p,self.rect(),msg,MUTED,13,align=Qt.AlignCenter)
+    def empty(self,p,msg):textline(p,self.rect(),msg,theme().muted,13,align=Qt.AlignCenter)
 
     def add_rect(self,r,i):
         path=QPainterPath();path.addRect(r);self.shapes.append((path,i))
 
     def axis(self,p,rows,left,right,top,bottom):
-        key=self.spec["metric"]
+        key=self.spec["metric"];c=theme()
         mx=5 if key=="average" else 100 if key=="rate" else max([1]+[r["value"] or 0 for r in rows])
         ticks=range(6) if key=="average" else (0,25,50,75,100) if key=="rate" else sorted({0,mx//2,mx})
         for n in ticks:
-            y=bottom-(bottom-top)*n/mx;p.setPen(QPen(QColor(LINE),1));p.drawLine(QPointF(left,y),QPointF(right,y))
-            textline(p,QRectF(0,y-10,left-6,20),str(n)+("%" if key=="rate" else ""),MUTED,11,align=Qt.AlignRight|Qt.AlignVCenter)
+            y=bottom-(bottom-top)*n/mx;p.setPen(QPen(QColor(c.line),1));p.drawLine(QPointF(left,y),QPointF(right,y))
+            textline(p,QRectF(0,y-10,left-6,20),str(n)+("%" if key=="rate" else ""),c.muted,11,align=Qt.AlignRight|Qt.AlignVCenter)
         return mx
 
     def columns(self,p):
-        key=self.spec["metric"];left,right,top,bottom=42,self.width()-15,26,self.height()-42
+        key=self.spec["metric"];left,right,top,bottom=42,self.width()-15,26,self.height()-42;c=theme()
         mx=self.axis(p,self.rows,left,right,top,bottom);slot=(right-left)/len(self.rows);bw=min(92,slot*.55)
         for i,r in enumerate(self.rows):
             x=left+slot*(i+.5);v=r["value"];height=(v or 0)/mx*(bottom-top)
-            if height:rounded(p,QRectF(x-bw/2,bottom-height,bw,height),4,COLORS[i%len(COLORS)],INK if self.hot==i else None)
-            textline(p,QRectF(x-slot/2,bottom-height-23,slot,21),model.format_value(key,v),INK,12,QFont.DemiBold,Qt.AlignCenter)
-            textline(p,QRectF(x-slot/2+3,bottom+4,slot-6,29),self.axis_label(r),MUTED,11,align=Qt.AlignCenter)
+            if height:rounded(p,QRectF(x-bw/2,bottom-height,bw,height),4,c.series[i%len(c.series)],c.ink if self.hot==i else None)
+            textline(p,QRectF(x-slot/2,bottom-height-23,slot,21),model.format_value(key,v),c.ink,12,QFont.DemiBold,Qt.AlignCenter)
+            textline(p,QRectF(x-slot/2+3,bottom+4,slot-6,29),self.axis_label(r),c.muted,11,align=Qt.AlignCenter)
             self.add_rect(QRectF(x-slot/2+1,top-10,slot-2,bottom-top+41),i)
 
     def bars(self,p):
         key=self.spec["metric"];mx=5 if key=="average" else 100 if key=="rate" else max([1]+[r["value"] or 0 for r in self.rows])
-        w=self.width();left=min(230,max(82,w*.26));span=max(10,w-left-75)
+        w=self.width();left=min(230,max(82,w*.26));span=max(10,w-left-75);c=theme()
         for i,r in enumerate(self.rows):
             y=12+i*34;area=QRectF(1,y-2,w-3,32)
-            if self.hot==i:rounded(p,area,5,"#f2ece1")
-            textline(p,QRectF(8,y,left-15,28),r["label"],INK,12)
-            track=QRectF(left,y+10,span,9);rounded(p,track,4,"#e9e8df")
+            if self.hot==i:rounded(p,area,5,c.hover)
+            textline(p,QRectF(8,y,left-15,28),r["label"],c.ink,12)
+            track=QRectF(left,y+10,span,9);rounded(p,track,4,c.grid)
             if r["value"]:
-                bar=QRectF(track);bar.setWidth(max(2,span*r["value"]/mx));rounded(p,bar,4,COLORS[i%len(COLORS)])
-            textline(p,QRectF(left+span+9,y,63,28),model.format_value(key,r["value"]),INK,12,QFont.DemiBold)
+                bar=QRectF(track);bar.setWidth(max(2,span*r["value"]/mx));rounded(p,bar,4,c.series[i%len(c.series)])
+            textline(p,QRectF(left+span+9,y,63,28),model.format_value(key,r["value"]),c.ink,12,QFont.DemiBold)
             self.add_rect(area,i)
 
     def pie(self,p):
-        total=sum(r["value"] or 0 for r in self.rows)
+        total=sum(r["value"] or 0 for r in self.rows);c=theme()
         if not total:self.empty(p,"各组计数均为 0，没有可分配的占比");return
         area_w=min(320,self.width()*.4);side=min(area_w-24,self.height()-22,224)
         legend_w=min(435,self.width()-area_w-18)
@@ -88,25 +87,25 @@ class GroupChart(QWidget):
         cut=QPainterPath();cut.addEllipse(hole)
         legend_y=y0+max(0,(side-26*len(self.rows))/2)
         for i,r in enumerate(self.rows):
-            share=(r["value"] or 0)/total;color=COLORS[i%len(COLORS)];sweep=360*share
+            share=(r["value"] or 0)/total;color=c.series[i%len(c.series)];sweep=360*share
             if sweep:
                 path=QPainterPath();path.moveTo(wheel.center());path.arcTo(wheel,angle,-sweep);path.closeSubpath()
                 path=path.subtracted(cut)
-                p.setBrush(QColor(color));p.setPen(QPen(QColor("#504136" if self.hot==i else PANEL),2));p.drawPath(path)
+                p.setBrush(QColor(color));p.setPen(QPen(QColor(c.ink if self.hot==i else c.panel),2));p.drawPath(path)
                 self.shapes.append((path,i));angle-=sweep
             x=offset+area_w+9;y=legend_y+i*26;item=QRectF(x,y,legend_w,24)
-            if self.hot==i:rounded(p,item,4,"#f2ece1")
+            if self.hot==i:rounded(p,item,4,c.hover)
             rounded(p,QRectF(x+3,y+8,8,8),4,color);room=max(20,item.width()-113)
-            textline(p,QRectF(x+16,y,room,24),r["label"],INK,12)
-            textline(p,QRectF(x+17+room,y,91,24),f'{r["value"]}  ·  {share:.1%}',MUTED,11,align=Qt.AlignRight|Qt.AlignVCenter)
+            textline(p,QRectF(x+16,y,room,24),r["label"],c.ink,12)
+            textline(p,QRectF(x+17+room,y,91,24),f'{r["value"]}  ·  {share:.1%}',c.muted,11,align=Qt.AlignRight|Qt.AlignVCenter)
             self.add_rect(item,i)
         cx,cy=hole.center().x(),hole.center().y()
-        textline(p,QRectF(cx-hole.width()/2,cy-22,hole.width(),31),str(total),INK,25,QFont.DemiBold,Qt.AlignCenter)
+        textline(p,QRectF(cx-hole.width()/2,cy-22,hole.width(),31),str(total),c.ink,25,QFont.DemiBold,Qt.AlignCenter)
         caption={"n":"分组张数合计","rolls":"分组卷数合计"}.get(self.spec["metric"],"分组计数合计")
-        textline(p,QRectF(cx-hole.width()/2,cy+9,hole.width(),18),caption,MUTED,10,align=Qt.AlignCenter)
+        textline(p,QRectF(cx-hole.width()/2,cy+9,hole.width(),18),caption,c.muted,10,align=Qt.AlignCenter)
 
     def line(self,p):
-        key=self.spec["metric"];dim=self.spec["dimension"]
+        key=self.spec["metric"];dim=self.spec["dimension"];c=theme()
         entries=[(i,r) for i,r in enumerate(self.rows) if self.category_axis or r["key"]]
         if not any(r["value"] is not None for _,r in entries):self.empty(p,"没有可定位的数值，详细分组见下表");return
         def coord(i,r):
@@ -123,13 +122,13 @@ class GroupChart(QWidget):
             n=coord(i,r);x=left+slot*(i+.5) if self.category_axis else (left+right)/2 if hi==lo else left+(right-left)*(n-lo)/(hi-lo)
             if self.category_axis or x-last_label>65:
                 width=slot-4 if self.category_axis else 76
-                textline(p,QRectF(x-width/2,bottom+4,width,24),self.axis_label(r),MUTED,11,align=Qt.AlignCenter);last_label=x
+                textline(p,QRectF(x-width/2,bottom+4,width,24),self.axis_label(r),c.muted,11,align=Qt.AlignCenter);last_label=x
             if r["value"] is None:last=None;continue
             pt=QPointF(x,bottom-(bottom-top)*r["value"]/mx)
             if last is not None:
-                p.setPen(QPen(QColor(ACCENT),2,Qt.DashLine if n-last_coord>1 else Qt.SolidLine));p.drawLine(last,pt)
-            p.setPen(QPen(QColor(ACCENT),2));p.setBrush(QColor(ACCENT if i==self.hot else PANEL));p.drawEllipse(pt,5,5)
-            if len(entries)<=10:textline(p,QRectF(x-32,pt.y()-20,64,18),model.format_value(key,r["value"]),INK,11,QFont.Medium,Qt.AlignCenter)
+                p.setPen(QPen(QColor(c.accent),2,Qt.DashLine if n-last_coord>1 else Qt.SolidLine));p.drawLine(last,pt)
+            p.setPen(QPen(QColor(c.accent),2));p.setBrush(QColor(c.accent if i==self.hot else c.panel));p.drawEllipse(pt,5,5)
+            if len(entries)<=10:textline(p,QRectF(x-32,pt.y()-20,64,18),model.format_value(key,r["value"]),c.ink,11,QFont.Medium,Qt.AlignCenter)
             path=QPainterPath();path.addEllipse(pt,12,12);self.shapes.append((path,i));last=pt;last_coord=n
 
     def which(self,point):return next((i for path,i in reversed(self.shapes) if path.contains(point)),-1)
@@ -148,7 +147,7 @@ class GroupChart(QWidget):
 
 def chart_scroll(chart):
     scroll=QScrollArea();scroll.setFrameShape(QFrame.NoFrame);scroll.setWidgetResizable(True)
-    scroll.setStyleSheet("QScrollArea,QScrollArea>QWidget>QWidget {background:#fffefa;border:0}");scroll.setWidget(chart)
+    scroll.setObjectName("panelScroll");scroll.setWidget(chart)
     return scroll
 
 

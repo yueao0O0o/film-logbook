@@ -9,10 +9,11 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from .stocks import compact_model
-from .studio import ACCENT, INK, LINE, MUTED, PANEL, rounded, textline
+from .appearance import theme
+from .studio import rounded, textline
 
 
-LAYERS={"average":("均分",ACCENT),"n":("张数","#538476"),"rolls":("卷数","#5e7998")}
+LAYERS={"average":("均分","accent"),"n":("张数","frames"),"rolls":("卷数","rolls")}
 CENTER=Qt.AlignCenter
 
 
@@ -108,16 +109,16 @@ class Timeline(QWidget):
         finally:p.end()
 
     def draw(self,p):
-        self.points=[];self.bars=[]
+        self.points=[];self.bars=[];c=theme()
         if not self.months:
-            textline(p,self.rect(),"暂无可定位的拍摄月份，仍可在下方查看数量",MUTED,13,align=CENTER);return
+            textline(p,self.rect(),"暂无可定位的拍摄月份，仍可在下方查看数量",c.muted,13,align=CENTER);return
         top,bottom=29,self.height()-47;edges=self.calendar_edges();left,right=edges[0],edges[-1]
         drag=self.start is not None and abs(self.start-self.cursor_x)>5
         span=tuple(sorted((self.inverse(self.start),self.inverse(self.cursor_x)))) if drag else self.span
         if span and span[0]<=self.hi and span[1]>=self.lo:
             a,b=edges[max(span[0],self.lo)-self.lo],edges[min(span[1],self.hi)-self.lo+1]
-            p.fillRect(QRectF(a,top,b-a,bottom-top),QColor("#f6ede3"))
-            p.setPen(QPen(QColor("#ccb397"),1))
+            p.fillRect(QRectF(a,top,b-a,bottom-top),QColor(c.brush))
+            p.setPen(QPen(QColor(c.faded),1))
             for x in (a,b):p.drawLine(QPointF(x,top),QPointF(x,bottom))
         counts=[k for k in ("n","rolls") if k in self.layers];score="average" in self.layers
         peak=max((len(s["ids"] if key=="n" else s["rolls"]) for m in self.months.values() for s in m["stocks"] for key in counts),default=1)
@@ -128,14 +129,14 @@ class Timeline(QWidget):
             caption="均分 / 星" if is_score else "数量 / "+("张、卷" if len(counts)==2 else "张" if counts==["n"] else "卷")
             tx=left-39 if is_score else right-90
             align=Qt.AlignLeft|Qt.AlignVCenter if is_score else Qt.AlignRight|Qt.AlignVCenter
-            textline(p,QRectF(tx,0,127,19),caption,ACCENT if is_score else MUTED,10,align=align)
+            textline(p,QRectF(tx,0,127,19),caption,c.accent if is_score else c.muted,10,align=align)
             for v in values:
                 y=bottom-(bottom-top)*v/maximum
                 grid=is_score or not score
-                p.setPen(QPen(QColor(LINE if not v or not grid else "#e9eae3"),1))
+                p.setPen(QPen(QColor(c.line if not v or not grid else c.grid),1))
                 p.drawLine(QPointF(left if grid else right-3,y),QPointF(right+(0 if is_score else 4),y))
                 rect=QRectF(0,y-9,left-8,18) if is_score else QRectF(right+8,y-9,40,18)
-                textline(p,rect,str(v),MUTED,10,align=Qt.AlignRight|Qt.AlignVCenter if is_score else Qt.AlignLeft|Qt.AlignVCenter)
+                textline(p,rect,str(v),c.muted,10,align=Qt.AlignRight|Qt.AlignVCenter if is_score else Qt.AlignLeft|Qt.AlignVCenter)
         last=None;last_month=None;unrated_gap=False;segments=[];labels=[]
         # Label long gaps without inventing observations or crowding actual month labels.
         dated=list(self.months)
@@ -144,11 +145,11 @@ class Timeline(QWidget):
             for n in range(a+1,b):
                 x=self.project(n)
                 if x-prev<84 or end-x<84:continue
-                textline(p,QRectF(x-38,bottom+23,76,21),month_text(n),MUTED,10,align=CENTER);prev=x
+                textline(p,QRectF(x-38,bottom+23,76,21),month_text(n),c.muted,10,align=CENTER);prev=x
         for n,m in self.months.items():
             i=n-self.lo;a,b=edges[i:i+2];center=(a+b)/2
             active=not self.span or self.span[0]<=n<=self.span[1]
-            textline(p,QRectF(a,bottom+23,b-a,21),month_text(n),INK if active else MUTED,11,QFont.DemiBold,CENTER)
+            textline(p,QRectF(a,bottom+23,b-a,21),month_text(n),c.ink if active else c.muted,11,QFont.DemiBold,CENTER)
             widths=self.widths[n]
             factor=min(2,(b-a)/sum(widths));pos=center-sum(widths)*factor/2
             scores=[]
@@ -157,14 +158,14 @@ class Timeline(QWidget):
                 name=compact_model(s["model"]) or "未识别型号"
                 p.save();p.setOpacity(1 if active else .35)
                 if counts:
-                    textline(p,QRectF(x-slot/2+2,bottom+3,slot-4,19),name,MUTED,10,align=CENTER)
+                    textline(p,QRectF(x-slot/2+2,bottom+3,slot-4,19),name,c.muted,10,align=CENTER)
                 bw=min(34,slot*.29);gap=min(6,bw*.25)
                 quantities=f'{len(s["ids"])} 张 · {len(s["rolls"])} 卷'
                 for j,key in enumerate(counts):
                     value=len(s["ids"] if key=="n" else s["rolls"])
                     bx=x+(j-(len(counts)-1)/2)*(bw+gap);height=(bottom-top)*value/ceiling
                     bar=QRectF(bx-bw/2,bottom-height,bw,height);unit="张" if key=="n" else "卷"
-                    color=LAYERS[key][1];rounded(p,bar,min(3,height/2),color)
+                    color=getattr(c,LAYERS[key][1]);rounded(p,bar,min(3,height/2),color)
                     # Include the value label in the target so a one-roll column is easy to open.
                     hit=bar.adjusted(-1,-19,1,0)
                     if active:self.bars.append((hit,key,f'{month_text(n)} · {name} · {quantities}',s["ids"]))
@@ -187,20 +188,20 @@ class Timeline(QWidget):
                     self.points.append((pt,tip,r["rated"],r["inferred"],active,mark))
         # Keep the score line above every bar, including the next month's columns.
         for a,b,gap,active in segments:
-            p.setPen(QPen(QColor(ACCENT if active else "#c7b6a9"),2.1,Qt.DashLine if gap else Qt.SolidLine));p.drawLine(a,b)
+            p.setPen(QPen(QColor(c.accent if active else c.faded),2.1,Qt.DashLine if gap else Qt.SolidLine));p.drawLine(a,b)
         occupied=[QRectF(pt.x()-7,pt.y()-7,14,14) for pt,*_ in self.points]
         for rect,value,color,active in labels:
             if any(rect.intersects(other) for other in occupied):continue
             p.save();p.setOpacity(1 if active else .45);textline(p,rect,value,color,10,QFont.Medium,CENTER);p.restore()
             occupied.append(rect)
         for pt,tip,ids,inferred,active,mark in self.points:
-            color=ACCENT if active else "#b7aaa1"
-            p.setBrush(QColor(PANEL if inferred else color));p.setPen(QPen(QColor(color),2));p.drawEllipse(pt,4.6,4.6)
+            color=c.accent if active else c.faded
+            p.setBrush(QColor(c.panel if inferred else color));p.setPen(QPen(QColor(color),2));p.drawEllipse(pt,4.6,4.6)
             for rect in (QRectF(pt.x()+7,pt.y()-20,36,17),QRectF(pt.x()-41,pt.y()-20,36,17),QRectF(pt.x()+7,pt.y()+2,36,17)):
                 if rect.left()<left or rect.right()>right or any(rect.intersects(other) for other in occupied):continue
                 textline(p,rect,mark,color,11,QFont.DemiBold,CENTER);occupied.append(rect);break
         if not self.layers or (score and not counts and not self.points):
-            textline(p,QRectF(left,top,right-left,bottom-top),"勾选上方指标即可显示" if not self.layers else "当前时间线没有已评分照片",MUTED,13,align=CENTER)
+            textline(p,QRectF(left,top,right-left,bottom-top),"勾选上方指标即可显示" if not self.layers else "当前时间线没有已评分照片",c.muted,13,align=CENTER)
 
     def hit(self,pos):
         for pt,tip,ids,_,active,_ in reversed(self.points):

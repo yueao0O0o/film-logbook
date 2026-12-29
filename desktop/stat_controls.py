@@ -3,6 +3,7 @@ from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QDialog,QDial
                                QListWidget,QListWidgetItem,QStyle,QStyledItemDelegate,QStyleOptionViewItem,QVBoxLayout,QWidget)
 
 from . import panels
+from .appearance import theme
 from .studio import action,icon,label,rounded,stock_icon
 
 
@@ -19,8 +20,8 @@ class RollChecks(QStyledItemDelegate):
         opts.rect=opts.rect.adjusted(box.right()-opts.rect.left()+4,0,0,0)
         style.drawControl(QStyle.CE_ItemViewItem,opts,p,opts.widget)
         checked=opts.checkState==Qt.Checked;p.save()
-        rounded(p,QRectF(box),3,"#42664f" if checked else "#fffefa","#42664f" if checked else "#858d80")
-        if checked:icon("check","#ffffff",14).paint(p,box)
+        c=theme();rounded(p,QRectF(box),3,c.primary if checked else c.panel,c.primary if checked else c.edge)
+        if checked:icon("check",c.on_primary,14).paint(p,box)
         p.restore()
 
     def editorEvent(self,event,model,opt,index):

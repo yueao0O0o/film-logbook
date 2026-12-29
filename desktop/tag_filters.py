@@ -24,7 +24,7 @@ class TagFilters(QScrollArea):
         super().__init__();self.index=None;self.choices={};self.cells=[];self.columns=0
         self.setFrameShape(QFrame.NoFrame);self.setWidgetResizable(True);self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setAccessibleName("照片分层标签筛选")
-        self.setStyleSheet("QScrollArea,QWidget#tagFilterFields {background:#fffefa;border:0}")
+        self.setObjectName("panelScroll")
         body=QWidget();body.setObjectName("tagFilterFields");self.grid=QGridLayout(body)
         self.grid.setContentsMargins(0,0,3,0);self.grid.setSpacing(4);self.setWidget(body)
 
