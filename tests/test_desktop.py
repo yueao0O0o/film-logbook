@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from PIL import Image
@@ -22,7 +23,7 @@ class MetricTests(unittest.TestCase):
 
     def test_existing_archive_keeps_digitalization_device_separate_from_shooting_camera(self):
         with tempfile.TemporaryDirectory() as directory:
-            with sqlite3.connect(Path(directory)/"catalog.sqlite3") as c:
+            with closing(sqlite3.connect(Path(directory)/"catalog.sqlite3")) as c, c:
                 c.executescript("""CREATE TABLE roll(id INTEGER PRIMARY KEY,path TEXT UNIQUE,name TEXT,month TEXT DEFAULT '',
                     process TEXT DEFAULT '',method TEXT DEFAULT '',device TEXT DEFAULT '');
                     INSERT INTO roll(id,path,name,method,device) VALUES(1,'offline','202407 哈苏','相机翻拍','Hasselblad');

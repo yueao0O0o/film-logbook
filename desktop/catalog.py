@@ -147,8 +147,15 @@ class Catalog:
     def exif_run(self, args):
         if not self.exif:
             raise ValueError("找不到 ExifTool，请安装后重开应用。")
-        tool = [str(self.exif)] if os.name == "nt" else ["perl", str(self.exif)]
-        p = subprocess.run(tool + ["-charset", "filename=UTF8", *args], capture_output=True)
+        if os.name == "nt":
+            # ExifTool's Windows executable reads non-ASCII paths and tags through a UTF-8 argfile.
+            if any("\n" in arg or "\r" in arg for arg in args):
+                raise ValueError("照片路径和标签不能包含换行")
+            p = subprocess.run([str(self.exif), "-charset", "filename=UTF8", "-@", "-"],
+                               input=("\n".join(args)+"\n").encode("utf-8"),
+                               capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            p = subprocess.run(["perl", str(self.exif), "-charset", "filename=UTF8", *args], capture_output=True)
         if p.returncode:
             raise ValueError(p.stderr.decode("utf-8", "replace").strip() or "元数据工具读取失败")
         return p.stdout
