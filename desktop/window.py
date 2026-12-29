@@ -1,13 +1,15 @@
 from collections import Counter
 from itertools import zip_longest
+from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSettings, QSize, Qt, QThread, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSettings, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox,
-    QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidgetItem,
+    QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidgetItem,
     QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget, QFrame, QApplication)
 
 from .catalog import DETAIL_FIELDS,display_rating,labels
+from .roll_picker import RollFolderPicker
 from .statistics import Stats
 from .studio import META, Choice, Pages, Pictures, Tiles, Toast, Tween, action, fit, icon, label, reduced, stock_icon
 from .stocks import BY_NAME,KINDS,compact_model,marked_aliases,resolve
@@ -57,8 +59,11 @@ class Job(QThread):
 
 
 class Window(QMainWindow):
+    scan_progress=Signal(str)
+
     def __init__(self,library):
         super().__init__();self.lib=library;self.job=None;self.scope=None;self.scope_title="全部照片";self.drill_ids=None
+        self.import_directory=None;self.scan_progress.connect(self.statusBar().showMessage)
         self._rev=0;self._stats_key=None;self._quick=None;self.missing_field=None;self._reset_scroll=False;self._compact=None
         self.pictures=Pictures(library);self.setWindowTitle("胶片手记 · Film Logbook");self.resize(1240,810)
         self.host=QWidget();self.host.setObjectName("workspace");self.setCentralWidget(self.host)
@@ -311,7 +316,7 @@ class Window(QMainWindow):
                                    stock=r["film_model"] or r["film_kind"],film_icon=r["film_icon"]))
             item.setToolTip("\n".join(v for v in (r["name"],r["film_kind"],r["film_model"],desc,"右键可更换封面") if v));self.folders.addItem(item)
         self.ovmeta.setText(f"共 {self.folders.count()} 卷，{len(frames)} 张照片")
-        self.empty_info.setVisible(not frames);self.empty_info.setText("添加一个胶片文件夹，开始整理第一卷。" if not self.rolls else "没有符合当前筛选的照片。")
+        self.empty_info.setVisible(not frames);self.empty_info.setText("点「添加胶卷」选择一个或多个文件夹，每个文件夹是一卷。" if not self.rolls else "没有符合当前筛选的照片。")
         favorites=[p for batch in zip_longest(*favorite_groups) for p in batch if p]
         if self.first_favorite:favorites.sort(key=lambda p:p["id"]!=self.first_favorite)
         for p in favorites:
@@ -558,17 +563,42 @@ class Window(QMainWindow):
             self.reload();self.toast.notify(f"已保存本卷资料 · {total} 张")
 
     def choose_folder(self):
-        path=QFileDialog.getExistingDirectory(self,"选择一卷胶片所在的文件夹")
-        if path:self.scan(path)
+        picker=RollFolderPicker(self,self.import_directory)
+        if picker.exec()==QDialog.Accepted:
+            folders=picker.folders()
+            if folders:
+                self.import_directory=folders[0].parent
+                self.scan_folders(folders)
+        picker.deleteLater()
 
     def rescan(self):
-        if self.scope:self.scan(self.rollmap[self.scope]["path"])
+        if self.scope:self.scan_folders([Path(self.rollmap[self.scope]["path"])])
 
-    def scan(self,path):
+    def scan_folders(self,folders):
+        def work():
+            results=[];errors=[]
+            for i,folder in enumerate(folders,1):
+                self.scan_progress.emit(f"正在读取 {i}/{len(folders)}：{folder.name}")
+                try:results.append(self.lib.scan(folder))
+                except Exception as exc:errors.append(f"{folder}：{exc}")
+            return results,errors
         def done(result):
-            rid,n,changed=result;self.reload();self.open_gallery(rid)
-            self.statusBar().showMessage(f"已索引 {n} 张，本次新增或更新 {changed} 张。")
-        self.run_job("正在本地读取胶片目录…",lambda:self.lib.scan(path),done)
+            results,errors=result
+            if results:
+                if len(folders)>1:self.clear_filters(False)
+                self.reload()
+                if len(folders)==1:self.open_gallery(results[0][0])
+                else:self.home()
+            n=sum(row[1] for row in results);changed=sum(row[2] for row in results)
+            summary=f"已索引 {len(results)} 卷，共 {n} 张；本次新增或更新 {changed} 张"
+            if errors:summary+=f"；{len(errors)} 个文件夹未导入"
+            self.statusBar().showMessage(summary)
+            if errors:
+                box=QMessageBox(QMessageBox.Warning,"文件夹未导入",summary,QMessageBox.Ok,self)
+                box.setTextFormat(Qt.PlainText);box.setInformativeText(errors[0])
+                if len(errors)>1:box.setDetailedText("\n".join(errors))
+                box.exec()
+        self.run_job("正在读取胶卷文件夹…",work,done)
 
     def run_job(self,title,fn,done):
         if self.job:return
