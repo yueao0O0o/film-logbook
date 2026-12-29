@@ -97,7 +97,7 @@ class RollImportTests(unittest.TestCase):
                 errors.append(exc)
                 if picker:picker.reject()
         QTimer.singleShot(0, interact)
-        QTest.mouseClick(self.w.add_btn, Qt.LeftButton)
+        self.w.import_action.trigger()
         if errors:raise errors[0]
         self.until(lambda: self.w.job is None)
 

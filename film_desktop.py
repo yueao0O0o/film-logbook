@@ -3,7 +3,8 @@ import argparse
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from desktop import __version__, appearance
-from desktop.catalog import Catalog, resource
+from desktop.catalog import Catalog, default_root, resource
+from desktop.preview_profile import preview_root
 from desktop.studio import setup
 from desktop.window import Window
 
@@ -20,7 +21,8 @@ def main():
     parser.add_argument("--smoke-test",action="store_true")
     parser.add_argument("--check-install",action="store_true")
     args,_=parser.parse_known_args()
-    lib=Catalog(args.data,args.exiftool)
+    preview=resource("local-preview").is_file()
+    lib=Catalog(args.data or (preview_root(default_root()) if preview else None),args.exiftool)
     if args.check_install:
         import onnxruntime as ort
         import numpy as np
@@ -28,7 +30,9 @@ def main():
         session=ort.InferenceSession(str(resource("mobilenetv2-12.onnx")),providers=["CPUExecutionProvider"])
         assert session.run(None,{session.get_inputs()[0].name:np.zeros((1,3,224,224),np.float32)})[0].shape==(1,1000)
         return 0
-    app=application();window=Window(lib);window.show()
+    app=application();window=Window(lib)
+    if preview:window.setWindowTitle("胶片手记 · 本地验证片库")
+    window.show()
     if args.smoke_test:
         # Render both appearances from the packaged app without changing saved preferences.
         window.show_stats();window.grab()

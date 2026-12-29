@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLayout,
 from .panel_chart import GroupChart, GroupDetails, PanelView, chart_scroll
 from .panel_editor import PanelEditor
 from .panels import (DETAIL_DIMENSIONS, DIMENSIONS, METRICS, QUANTITY_CHARTS, SCORE_CHARTS, SCORE_METRICS,
-                     compute, fresh, format_value, overview_spec, scoped_photos)
+                     compute, fresh, format_value, options, overview_spec, scoped_photos)
 from .stat_controls import ChartSwitch, RollPicker, UnitSwitch, scope_text
 from .studio import Choice, action, icon, label
 from .timeline import LAYERS, Timeline, calendar_data, month_text
@@ -32,6 +32,8 @@ class DetailCard(QScrollArea):
         self.dimension=Choice();self.dimension.setAccessibleName(name+"分组")
         for k in DETAIL_DIMENSIONS:self.dimension.addItem(DIMENSIONS[k],k)
         self.dimension.setCurrentIndex(self.dimension.findData(view[self.prefix+"dimension"]));head.addWidget(self.dimension)
+        self.camera=Choice();self.camera.setAccessibleName(name+"拍摄相机筛选");self.camera.setMaximumWidth(180);head.addWidget(self.camera)
+        self.camera.currentIndexChanged.connect(lambda _:self.change("camera",self.camera.currentData()))
         if self.score:
             self.measure=Choice();self.measure.setAccessibleName("分数指标")
             for k in SCORE_METRICS:self.measure.addItem(METRICS[k],k)
@@ -41,13 +43,11 @@ class DetailCard(QScrollArea):
             self.measure=UnitSwitch(view["detail_metric"]);self.measure.chosen.connect(lambda k:self.change("metric",k))
         head.addWidget(self.measure);head.addSpacing(10)
         self.switch=ChartSwitch(SCORE_CHARTS if self.score else QUANTITY_CHARTS,fixed_axes=True);head.addWidget(self.switch)
-        self.table_btn=action("收起表格",tone="quiet");self.table_btn.setCheckable(True);self.table_btn.setChecked(True)
-        head.addWidget(self.table_btn);head.addStretch();box.addLayout(head)
+        head.addStretch();box.addLayout(head)
         self.summary=label("","muted");box.addWidget(self.summary)
-        self.plot=GroupChart(category_axis=True);self.plot.drill.connect(self.drill.emit);box.addWidget(self.plot)
+        self.plot=GroupChart(category_axis=True);self.plot.drill.connect(self.drill.emit);box.addWidget(self.plot,0,Qt.AlignLeft)
         self.table=GroupDetails(kind);self.table.drill.connect(self.drill.emit);self.table.setAccessibleName(name+"数据表")
         box.addWidget(self.table,0,Qt.AlignLeft)
-        self.table_btn.toggled.connect(self.show_table)
         self.dimension.currentIndexChanged.connect(lambda _:self.change("dimension",self.dimension.currentData()))
         self.switch.chosen.connect(lambda k:self.change("chart",k))
 
@@ -56,7 +56,16 @@ class DetailCard(QScrollArea):
     def spec(self,view):return dict(fresh(),**{k:view[self.prefix+k] for k in ("dimension","metric","chart")})
 
     def populate(self,view,rolls,photos,policy):
-        spec=self.spec(view);totals,self.rows=compute(spec,rolls,photos,*policy,score_bins=self.score);dim=spec["dimension"]
+        spec=self.spec(view);dim=spec["dimension"];self.camera.setVisible(dim=="camera")
+        if dim=="camera":
+            saved=view[self.prefix+"camera"];self.camera.blockSignals(True);self.camera.clear();self.camera.addItem("全部相机",None)
+            self.camera.addItem("未填拍摄相机","")
+            for text,key in options("camera",rolls,photos,policy[2]):self.camera.addItem(text,key)
+            if saved is not None and self.camera.findData(saved)<0:self.camera.addItem(saved.replace("|"," › "),saved)
+            self.camera.setCurrentIndex(0 if saved is None else self.camera.findData(saved));self.camera.blockSignals(False)
+            if saved is not None:spec["groups"]=[dict(join="all",rules=[dict(field="camera",op="eq" if saved else "empty",value=saved)])]
+        totals,self.rows=compute(spec,rolls,photos,*policy,score_bins=self.score)
+        if dim=="camera" and saved is not None:self.rows=[r for r in self.rows if r["key"]==saved]
         if self.score:
             note=f'均分 {format_value("average",totals["average"])}  ·  已评 {totals["rated"]} 张，未评 {totals["n"]-totals["rated"]} 张'
         else:note=f'当前范围：{totals["n"]} 张照片 · {totals["rolls"]} 卷'
@@ -68,16 +77,14 @@ class DetailCard(QScrollArea):
 
     def draw(self,view):
         spec=self.spec(view);self.switch.show_spec(spec);self.plot.populate(spec,self.rows)
-        self.plot.setFixedHeight(max(149,self.plot.minimumHeight()));self.fit_height()
-
-    def show_table(self,on):
-        self.table.setVisible(on);self.table_btn.setText("收起表格" if on else "展开表格");self.fit_height()
+        self.plot.setFixedHeight(self.plot.preferred_height());self.fit_table();self.fit_height()
 
     def fit_height(self):
         layout=self.widget().layout();layout.invalidate();layout.activate()
         self.setFixedHeight(layout.sizeHint().height()+self.horizontalScrollBar().sizeHint().height()+2)
 
     def fit_table(self):
+        self.plot.setFixedWidth(max(1,self.viewport().width()-30))
         if hasattr(self.table,"content_width"):
             self.table.setFixedWidth(max(self.table.content_width,self.viewport().width()-28))
 
@@ -116,7 +123,7 @@ class Stats(QWidget):
         overview=QWidget();self.overview_scroll.setWidget(overview)
         layout=QVBoxLayout(overview);layout.setContentsMargins(0,0,0,0);layout.setSpacing(10)
 
-        card,top=chart_card();card.setFixedHeight(245);layout.addWidget(card)
+        card,top=chart_card();self.timeline_card=card;layout.addWidget(card)
         head=QHBoxLayout();head.addWidget(label("拍摄时间线","sectionTitle"))
         self.roll_btn=action("",self.choose_rolls,"film");self.roll_btn.setToolTip("按整卷选择参与统计的胶卷")
         head.addWidget(self.roll_btn);head.addStretch();self.layers={}
@@ -126,7 +133,7 @@ class Stats(QWidget):
             check.setAccessibleName(tip);check.setToolTip(tip);check.setChecked(key in self.overview_view["layers"])
             self.layers[key]=check;head.addWidget(check);check.clicked.connect(self.change_layers)
         top.addLayout(head)
-        self.plot=Timeline();top.addWidget(chart_scroll(self.plot),1)
+        self.plot=Timeline();top.addWidget(self.plot,1)
         self.plot.brushed.connect(self.set_range);self.plot.drill.connect(self.drill.emit)
         foot=QHBoxLayout();self.time_note=label("","muted");self.time_note.setWordWrap(True);foot.addWidget(self.time_note,1)
         self.period=label("全部月份","muted");foot.addWidget(self.period)
@@ -228,7 +235,8 @@ class Stats(QWidget):
 
     def draw_timeline(self):
         v=self.overview_view;self.plot.show_layers(v["layers"],v["monthly_score"],self.span)
-        note="横拖圈选月份，点击图形查看照片"
+        self.timeline_card.setFixedHeight(min(355,244+4*min(28,self.plot.hi-self.plot.lo+1)))
+        note="横拖放大月份区间，点击图形查看照片；长跨度按时段汇总"
         if self.has_hints:note+=("  ·  空心点含推测月份" if "average" in v["layers"] else "  ·  含目录推测月份")
         if self.unknown:note+=f"  ·  {self.unknown} 卷月份未知"
         self.time_note.setText(note)

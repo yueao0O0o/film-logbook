@@ -138,11 +138,11 @@ class StudioTests(unittest.TestCase):
             Image.new("RGB",size,"blue").save(self.lib.thumb(pid))
         w.change_cover(1,2);covers=lambda:{w.folders.item(i).data(Qt.UserRole):w.folders.item(i).data(META) for i in range(w.folders.count())}
         self.assertNotIn("五星选片",[q.text() for q in w.overview.findChildren(QLabel)])
-        self.assertEqual((covers()[1]["pid"],covers()[1]["date"],covers()[3]["date"]),(2,"2023-12 – 2024-01 · 目录","月份待补"))
-        self.lib.roll_notes(1,"2023-11","","","");w.reload();self.assertEqual(covers()[1]["date"],"2023-11")
+        self.assertEqual((covers()[1]["pid"],covers()[1]["date"],covers()[3]["date"]),(2,"135  /  2023-12 – 2024-01 · 目录","135  /  月份待补"))
+        self.lib.roll_notes(1,"2023-11","","","");w.reload();self.assertEqual(covers()[1]["date"],"135  /  2023-11")
         press(w.cover_modes[False]);w.stars.setCurrentIndex(w.stars.findData(5));self.assertEqual(w.folders.count(),1)
         self.assertEqual(covers()[1]["pid"],2);self.assertIn("2 张",covers()[1]["caption"])
-        QTest.mouseClick(w.folders.viewport(),Qt.LeftButton,pos=w.folders.visualItemRect(w.folders.item(0)).center())
+        double(w.folders,w.folders.visualItemRect(w.folders.item(0)).center())
         self.assertEqual((w.scope,w.wall.count()),(1,2));press(w.back_btn);self.assertEqual(w.folders.viewMode(),QListView.ListMode)
         self.assertEqual(w.stars.currentData(),5);w.change_cover(1,None);self.assertEqual(covers()[1]["pid"],1)
 
@@ -200,7 +200,7 @@ class StudioTests(unittest.TestCase):
 
     def test_gallery_selection_drafts_and_loupe_survive_layout_changes(self):
         w=self.w;wall=w.wall
-        QTest.mouseClick(w.folders.viewport(),Qt.LeftButton,pos=w.folders.visualItemRect(w.folders.item(0)).center())
+        double(w.folders,w.folders.visualItemRect(w.folders.item(0)).center())
         self.assertEqual(wall.count(),26);one=wall.index(0);two=wall.index(1)
         QTest.mouseClick(wall.viewport(),Qt.LeftButton,pos=wall.visualRect(one).center())
         QTest.mouseClick(wall.viewport(),Qt.LeftButton,Qt.ControlModifier,pos=wall.visualRect(two).center())

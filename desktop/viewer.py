@@ -1,9 +1,10 @@
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEvent,QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QGraphicsOpacityEffect,
-                               QHBoxLayout, QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGraphicsOpacityEffect,
+                               QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget)
+import re
 
-from .catalog import DETAIL_FIELDS, DETAIL_TAGS, detail_values, display_rating, labels, photo_edits
+from .catalog import DETAIL_FIELDS, DETAIL_TAGS, detail_values, display_rating, effective_tags, is_pending, labels, photo_edits
 from .appearance import theme
 from .stocks import BY_NAME, KINDS
 from .studio import Choice, Tween, action, fit, label, picture, stock_icon
@@ -22,6 +23,40 @@ class Overlay(QWidget):
             if self.isAncestorOf(target) and target.isVisible() and target.isEnabled() and target.focusPolicy()&Qt.TabFocus:
                 target.setFocus(Qt.TabFocusReason if forward else Qt.BacktabFocusReason);return True
         return False
+
+
+class TagSelection(QDialog):
+    def __init__(self,parent,title,values,chosen,allow_new=True):
+        super().__init__(parent);self.setWindowTitle(title);self.resize(355,365)
+        box=QVBoxLayout(self);box.addWidget(label(title,"sectionTitle"))
+        self.list=QListWidget();self.list.setAccessibleName(title);box.addWidget(self.list,1)
+        for value in sorted(set(values)|set(chosen)):self.add(value,value in chosen)
+        if allow_new:
+            line=QHBoxLayout();self.text=QLineEdit();self.text.setPlaceholderText("输入新主题，回车添加");line.addWidget(self.text,1)
+            add=action("添加",self.new_value,"plus");add.setAutoDefault(False);line.addWidget(add);box.addLayout(line)
+            self.text.installEventFilter(self)
+        end=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel);end.button(QDialogButtonBox.Ok).setText("应用")
+        end.accepted.connect(self.accept);end.rejected.connect(self.reject);box.addWidget(end)
+
+    def add(self,value,on):
+        matches=self.list.findItems(value,Qt.MatchExactly);item=matches[0] if matches else QListWidgetItem(value,self.list)
+        item.setFlags(item.flags()|Qt.ItemIsUserCheckable);item.setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def new_value(self):
+        for v in re.split("[,，;；、]",self.text.text()):
+            if v.strip():self.add(v.strip(),True)
+        self.text.clear()
+
+    def eventFilter(self,obj,event):
+        if obj is getattr(self,"text",None) and event.type()==QEvent.KeyPress and event.key() in (Qt.Key_Return,Qt.Key_Enter):
+            self.new_value();return True
+        return super().eventFilter(obj,event)
+
+    def accept(self):
+        if hasattr(self,"text"):self.new_value()
+        super().accept()
+
+    def selection(self):return {i.text() for i in (self.list.item(n) for n in range(self.list.count())) if i.checkState()==Qt.Checked}
 
 
 class TagSheet(Overlay):
@@ -46,7 +81,7 @@ class TagSheet(Overlay):
         self.scroll.setObjectName("panelScroll")
         body=QWidget();body.setObjectName("noteFields");form=QVBoxLayout(body);form.setContentsMargins(0,3,7,3);form.setSpacing(6)
         self.scroll.setWidget(body);box.addWidget(self.scroll,1)
-        self.inputs={};self.states={}
+        self.inputs={};self.states={};self.themes=set();self.initial_themes=set();self.removed=set()
         for field in DETAIL_FIELDS:
             row=QHBoxLayout();row.addWidget(label(field,"formCaption"));row.addStretch()
             self.states[field]=label("","muted");row.addWidget(self.states[field]);form.addLayout(row)
@@ -55,6 +90,10 @@ class TagSheet(Overlay):
                 w.setEditable(True);w.setInsertPolicy(Choice.NoInsert)
                 w.setSizeAdjustPolicy(Choice.AdjustToMinimumContentsLengthWithIcon);w.setMinimumContentsLength(9)
                 w.editTextChanged.connect(self.can_apply)
+            if field=="主题":
+                self.multi=action("选择多个主题…",self.choose_themes,"tag","quiet");form.addWidget(self.multi)
+                w.activated.connect(self.add_theme)
+                self.theme_note=label("","muted");self.theme_note.setWordWrap(True);form.addWidget(self.theme_note)
             form.addSpacing(3)
         self.stars=self.inputs["评分"];self.stars.addItem("保留原评分",None);self.stars.addItem("设为未评分",0)
         for n in range(1,6):self.stars.addItem(f'{"★"*n}   {n} 星',n)
@@ -63,6 +102,7 @@ class TagSheet(Overlay):
         self.extra_category=Choice();self.extra_category.addItems(["天气","人物","瑕疵"]);ex.addWidget(self.extra_category)
         self.extra_value=Choice();self.extra_value.setEditable(True);self.extra_value.setInsertPolicy(Choice.NoInsert)
         self.extra_value.setAccessibleName("其他标签值");ex.addWidget(self.extra_value,1);form.addWidget(self.extra);self.extra.hide();form.addStretch()
+        self.remove_btn=action("管理此照片已有标签…",self.manage_tags,tone="quiet");box.addWidget(self.remove_btn)
         note=label("暂存只改照片草稿；到「待写入」确认后才会修改原片。","muted");note.setWordWrap(True);box.addWidget(note)
         self.save=action("暂存草稿",self.submit,"check","primary");box.addWidget(self.save)
         self.extra_category.currentIndexChanged.connect(self.extra_choices);self.extra_value.editTextChanged.connect(self.can_apply)
@@ -83,10 +123,35 @@ class TagSheet(Overlay):
         self.can_apply()
 
     def changes(self):
-        tags=[DETAIL_TAGS[field]+"|"+text for field in DETAIL_TAGS if (text:=self.inputs[field].currentText().strip())]
+        selected=self.themes|{v.strip() for v in re.split("[,，;；、]",self.inputs["主题"].currentText()) if v.strip()}
+        tags=["主题|"+v for v in sorted(selected-self.initial_themes)]
+        tags+=[DETAIL_TAGS[field]+"|"+text for field in DETAIL_TAGS if field!="主题" and (text:=self.inputs[field].currentText().strip())]
+        drops=self.removed|({"主题|"+v for v in self.initial_themes-selected} if len(self.records)==1 else set())
         extra=self.extra_value.currentText().strip()
         if self.extra_btn.isChecked() and extra:tags.append(self.extra_category.currentText()+"|"+extra)
-        return photo_edits(self.records,tags,self.stars.currentData(),self.only_missing.isChecked())
+        return photo_edits(self.records,tags,self.stars.currentData(),self.only_missing.isChecked(),drops)
+
+    def show_themes(self):
+        self.theme_note.setText("已选："+"、".join(sorted(self.themes)) if self.themes else "可勾选多个主题，也可用逗号分隔输入")
+        self.can_apply()
+
+    def add_theme(self,*_):
+        v=self.inputs["主题"].currentText().strip()
+        if v:self.themes.add(v)
+        self.inputs["主题"].setEditText("");self.show_themes()
+
+    def choose_themes(self):
+        w=self.inputs["主题"];current=self.themes|{v.strip() for v in re.split("[,，;；、]",w.currentText()) if v.strip()}
+        d=TagSelection(self,"多选主题" if len(self.records)==1 else "向所选照片追加主题",
+                       {v for p in self.pool for v in labels(p,"主题",True)},current)
+        if d.exec()==QDialog.Accepted:self.themes=d.selection();w.setEditText("");self.show_themes()
+        d.deleteLater()
+
+    def manage_tags(self):
+        values={t for t in effective_tags(self.records[0]) if not t.startswith("主题|")}
+        d=TagSelection(self,"勾选要保留的标签（主题在上方调整）",values,values-self.removed,False)
+        if d.exec()==QDialog.Accepted:self.removed=values-d.selection();self.can_apply()
+        d.deleteLater()
 
     def can_apply(self,*_):
         if self.loading:return
@@ -96,6 +161,8 @@ class TagSheet(Overlay):
     def open_for(self,ids,byid,photos,rolls,field=None,completion=False):
         if not ids:return
         self.prior_focus=QApplication.focusWidget();self.targets=tuple(ids);self.pool=photos;self.loading=True
+        self.initial_themes=set(labels(byid[ids[0]],"主题",True)) if len(ids)==1 else set()
+        self.themes=set(self.initial_themes);self.removed=set();self.remove_btn.setVisible(len(ids)==1);self.show_themes()
         self.focus_field=field or (next((f for f in DETAIL_FIELDS if any(f in byid[i]["missing"] for i in ids)),"主题") if completion else "主题")
         self.only_missing.setVisible(len(ids)>1);self.only_missing.setChecked(len(ids)>1 and completion)
         self.subject.setText(byid[ids[0]]["name"] if len(ids)==1 else f"为选中的 {len(ids)} 张照片同时补录")
@@ -161,6 +228,7 @@ class TagSheet(Overlay):
 
 class Loupe(Overlay):
     edit_requested=Signal(int)
+    locate_requested=Signal(int)
 
     def __init__(self,parent,pictures):
         super().__init__(parent);self.pictures=pictures;self.amount=0.;self.mix=1.;self.seq=[];self.index=0
@@ -176,6 +244,7 @@ class Loupe(Overlay):
         self.next=action("",lambda:self.advance(1),"chevron");self.next.setAccessibleName("下一张");self.next.setToolTip("下一张  →")
         bar.addWidget(self.prev);bar.addWidget(self.next);bar.addSpacing(7);self.stars=label();bar.addWidget(self.stars);bar.addStretch()
         self.info_btn=action("资料",self.toggle_info,"info");self.info_btn.setCheckable(True);bar.addWidget(self.info_btn)
+        self.locate_btn=action("找回原片…",lambda:self.locate_requested.emit(self.seq[self.index]),"film");bar.addWidget(self.locate_btn)
         bar.addWidget(action("补资料",self.start_edit,"tag"))
         self.info=QFrame(self);self.info.setObjectName("loupeInfo");ib=QVBoxLayout(self.info);ib.setContentsMargins(16,18,16,15)
         ib.addWidget(label("照片资料","sectionTitle"))
@@ -199,12 +268,14 @@ class Loupe(Overlay):
         p=self.byid[self.seq[self.index]];self.pix=self.pictures.get(p["id"]);self.title.setText(p["name"])
         self.position.setText(f"{self.index+1:02d}   /   {len(self.seq):02d}")
         rating=display_rating(p)
-        self.stars.setText(("★"*rating if rating else "未评分")+("   ·   待写入" if p["pending"] or p["pending_rating"]>=0 else ""))
+        self.locate_btn.setVisible(p["offline"])
+        self.stars.setText(("★"*rating if rating else "未评分")+("   ·   待写入" if is_pending(p) else "")+("   ·   原片丢失" if p["offline"] else ""))
         self.prev.setEnabled(self.index>0);self.next.setEnabled(self.index<len(self.seq)-1)
         roll=self.rolls[p["rid"]];badge=stock_icon(roll["film_icon"])
         self.stock_mark.setPixmap(badge.pixmap(37,29));self.stock_mark.setVisible(not badge.isNull())
         stock="\n".join(v for v in (roll["film_kind"],roll["film_model"]) if v)
-        self.stock_name.setText(stock or "、".join(detail_values(p,roll,"胶片类型")) or "胶片类型待补")
+        model=stock or "、".join(detail_values(p,roll,"胶片类型")) or "胶片类型待补"
+        self.stock_name.setText(roll["film_format"]+" 规格\n"+model)
         self.stock_name.setToolTip("卷档案："+roll["name"] if stock else "照片胶卷标签")
         pieces={piece for tag in p["hier"] for piece in tag.split("|")}
         tags=[tag.replace("|"," › ") for tag in p["hier"] if not any(v.startswith(tag+"|") for v in p["hier"])]
@@ -213,6 +284,7 @@ class Loupe(Overlay):
         detail=("待补："+"、".join(p["missing"]) if p["missing"] else "五项资料已齐全")
         detail+=f'\n拍摄相机：{camera}\n原片评分：{p["rating"] if p["rating"] else "未评"}\n拍摄时间：{p["shot"] or "未知"}\n\n'+"\n".join(tags)
         if p["pending"]:detail+="\n\n待写入\n"+"\n".join(p["pending"])
+        if p["pending_remove"]:detail+="\n\n待移除\n"+"\n".join(p["pending_remove"])
         if p["pending_rating"]>=0:detail+=f'\n待写入评分：{p["pending_rating"]} 星'
         self.details.setText(detail);self.place_controls()
 

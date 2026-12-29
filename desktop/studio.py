@@ -367,7 +367,8 @@ class RollCovers(Tiles):
         anchor=self.first_visible();self.grid_on=on
         self.setViewMode(QListView.IconMode if on else QListView.ListMode)
         self.setFlow(QListView.LeftToRight if on else QListView.TopToBottom);self.setWrapping(on)
-        self.setResizeMode(QListView.Adjust);self.setMovement(QListView.Static);self.setDragEnabled(False);self.setSelectionRectVisible(False)
+        self.setResizeMode(QListView.Adjust);self.setMovement(QListView.Static);self.setDragEnabled(False);self.setSelectionRectVisible(True)
+        self.setSelectionMode(QListView.ExtendedSelection)
         self.fit_tiles()
         if anchor:self.scrollToItem(anchor,QListView.PositionAtTop)
 
@@ -452,9 +453,9 @@ class TilePainter(QStyledItemDelegate):
         rect=(QRectF(opt.rect).adjusted(1,3,-1,-1) if view.kind=="frame" and view.grid_on
               else QRectF(opt.rect).adjusted(4,4,-7,-7))
         p.save();p.setRenderHint(QPainter.Antialiasing)
-        pix=self.pictures.get(data["pid"]);kind=view.kind;c=theme()
+        pix=self.pictures.get(data["pid"]) if data["pid"] else QPixmap();kind=view.kind;c=theme()
         if kind=="roll":
-            rounded(p,rect,12,c.panel,c.accent if chosen or focused else c.edge if t>.3 else c.line)
+            rounded(p,rect,12,c.brush if chosen else c.panel,c.accent if chosen or focused else c.edge if t>.3 else c.line,2 if chosen else 1)
             portrait=view.grid_on and data["aspect"]<.92 and rect.width()>=310
             if not view.grid_on:
                 image=QRectF(rect.x()+5,rect.y()+5,round(rect.height()*1.48),rect.height()-10)
@@ -480,6 +481,7 @@ class TilePainter(QStyledItemDelegate):
                 textline(p,QRectF(x,y,room,17),data["date"],c.muted,11);y+=17
                 textline(p,QRectF(x,y,room,22),data["number"]+"   "+data["name"],c.ink,15,QFont.DemiBold);y+=23
             rounded(p,image,6,c.preview);picture(p,image,pix,False,6)
+            if not data["pid"]:textline(p,image,"空胶卷",c.muted,13,align=Qt.AlignCenter)
             if view.grid_on:
                 badge=stock_icon(data["film_icon"]);offset=0
                 if not badge.isNull():badge.paint(p,QRectF(x,y+1,27,21).toRect());offset=32
@@ -508,4 +510,9 @@ class TilePainter(QStyledItemDelegate):
             stars="★"*data["rating"]+"☆"*(5-data["rating"]) if data["rating"] else "未评分"
             detail=data["needs"] or ("" if view.grid_on else data["subjects"])
             textline(p,QRectF(x,y+19,width,17),stars+("   "+detail if detail else ""),c.accent,11)
+        if data.get("offline"):
+            text=data["offline"] if kind=="roll" else "原片丢失"
+            p.setFont(font(11,QFont.DemiBold));bw=min(max(28,image.width()-8),p.fontMetrics().horizontalAdvance(text)+14)
+            badge=QRectF(image.left()+4,image.top()+4,bw,20);rounded(p,badge,5,"#8b402f")
+            textline(p,badge,text,"#fffaf4",11,QFont.DemiBold,Qt.AlignCenter)
         p.restore()

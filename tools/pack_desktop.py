@@ -49,6 +49,7 @@ def main():
     ap.add_argument("--exiftool",required=True,type=Path,help="Official exiftool script or Windows exiftool.exe")
     ap.add_argument("--model",type=Path,help="Verified mobilenetv2-12.onnx; downloads the public weights when omitted")
     ap.add_argument("--output",required=True,type=Path,help="New or empty distribution directory")
+    ap.add_argument("--local-preview",action="store_true",help="Build a side-by-side app with a separate catalog")
     args=ap.parse_args();out=args.output.resolve()
     if out.exists() and (not out.is_dir() or any(out.iterdir())):ap.error("请选择空输出目录")
     exe=args.exiftool.resolve(strict=True)
@@ -59,20 +60,23 @@ def main():
         if hashlib.sha256(model.read_bytes()).hexdigest()!=DIGEST or model.name!="mobilenetv2-12.onnx":
             ap.error("视觉模型版本或文件名不匹配")
         support="exiftool_files" if os.name=="nt" else "lib"
-        args_pack=[sys.executable,"-m","PyInstaller","--windowed","--onefile" if os.name=="nt" else "--onedir","--name","胶片手记",
+        name="胶片手记验证版" if args.local_preview else "胶片手记"
+        args_pack=[sys.executable,"-m","PyInstaller","--windowed","--onefile" if os.name=="nt" else "--onedir","--name",name,
             "--distpath",str(out),"--workpath",str(tmp/"work"),"--specpath",str(tmp),
             "--add-data",f"{model.resolve()}:vendor","--add-data",f"{exe}:vendor",
             "--add-data",f"{(exe.parent/support).resolve(strict=True)}:vendor/{support}",
             "--add-data",f"{PROJECT/'docs'/'desktop-notices.md'}:vendor",
             "--copy-metadata","onnxruntime","--collect-binaries","onnxruntime"]
+        if args.local_preview:
+            marker=tmp/"local-preview";marker.touch();args_pack+=["--add-data",f"{marker}:vendor"]
         if os.name!="nt" and (exe.parent/"README").is_file():
             args_pack+=["--add-data",f"{exe.parent/'README'}:vendor/exiftool-notice"]
         if sys.platform=="darwin" or os.name=="nt":args_pack+=["--icon",str(bundle_icon(tmp))]
-        if sys.platform=="darwin":args_pack+=["--osx-bundle-identifier","org.filmlogbook.desktop"]
+        if sys.platform=="darwin":args_pack+=["--osx-bundle-identifier","org.filmlogbook.desktop"+(".preview" if args.local_preview else "")]
         if os.name=="nt":args_pack+=["--version-file",str(windows_version(tmp))]
         subprocess.run(args_pack+[str(PROJECT/"film_desktop.py")],check=True,cwd=PROJECT)
         if sys.platform=="darwin":
-            app=out/"胶片手记.app";info=app/"Contents/Info.plist"
+            app=out/(name+".app");info=app/"Contents/Info.plist"
             values=plistlib.loads(info.read_bytes())
             values.update(CFBundleVersion=__version__,CFBundleShortVersionString=__version__)
             info.write_bytes(plistlib.dumps(values))

@@ -1,3 +1,5 @@
+from collections import defaultdict
+from math import ceil
 from PySide6.QtCore import QAbstractTableModel,QModelIndex,QPointF,QRectF,Qt,Signal
 from PySide6.QtGui import QColor,QFont,QPainter,QPainterPath,QPen
 from PySide6.QtWidgets import (QAbstractItemView,QFrame,QHBoxLayout,QHeaderView,QScrollArea,
@@ -7,6 +9,7 @@ from .stat_controls import ChartSwitch,scope_text
 from .stocks import compact_model
 from .appearance import theme
 from .studio import Choice,action,label,rounded,stock_icon,textline
+from .chart_scale import axis_range,month_num,month_text,period_name,period_step
 
 
 class GroupChart(QWidget):
@@ -14,7 +17,7 @@ class GroupChart(QWidget):
 
     def __init__(self,interactive=True,category_axis=False):
         super().__init__();self.interactive=interactive;self.setMouseTracking(True);self.rows=[];self.shapes=[];self.hot=-1;self.spec=model.fresh()
-        self.category_axis=category_axis
+        self.category_axis=category_axis;self.draw_rows=[]
 
     def axis_label(self,row):
         return compact_model(row["label"]) if self.category_axis and self.spec["dimension"]=="model" else row["label"]
@@ -22,13 +25,40 @@ class GroupChart(QWidget):
     def populate(self,spec,rows):
         self.spec=spec;self.rows=rows;self.hot=-1;self.shapes=[];self.setToolTip("")
         kind=spec["chart"]
-        self.setMinimumHeight(max(104,24+34*len(rows)) if kind=="rank" else max(108,22+26*len(rows)) if kind=="pie" else 132)
-        self.setMinimumWidth(max(280,60+80*len(rows)) if kind=="bar" else max(280,50+24*len(rows)) if kind=="line" else 280)
-        if self.category_axis and kind in ("bar","line"):
-            room=max((self.fontMetrics().horizontalAdvance(self.axis_label(r))+16 for r in rows),default=80)
-            self.setMinimumWidth(max(280,60+len(rows)*min(155,max(80,room))))
+        self.setMinimumHeight(self.preferred_height())
+        self.fit_periods()
         self.setAccessibleName(f'{model.DIMENSIONS[spec["dimension"]]} · {model.METRICS[spec["metric"]]} · {model.CHARTS[kind]}')
         self.update()
+
+    def preferred_height(self):
+        kind=self.spec["chart"];n=len(self.rows)
+        if kind=="rank":return max(104,24+34*n)
+        if kind=="pie":return max(150,22+26*n)
+        if self.spec["dimension"]=="month":
+            dates=[month_num(r["key"]) for r in self.rows if r["key"]]
+            if dates:n=max(dates)-min(dates)+1
+        return min(295,186+4*min(n,28))
+
+    def fit_periods(self):
+        self.draw_rows=self.rows
+        if self.spec["dimension"]!="month" or self.spec["chart"] not in ("bar","line"):return
+        dated=[(month_num(r["key"]),r) for r in self.rows if r["key"]]
+        step=period_step([n for n,r in dated],self.width()-76)
+        if step==1:return
+        bins=defaultdict(list)
+        for n,r in dated:bins[(n//step)*step].append(r)
+        key=self.spec["metric"];self.draw_rows=[]
+        for start,group in sorted(bins.items()):
+            total=lambda k:sum(r["m"][k] for r in group)
+            if key=="average":v=sum((r["m"]["average"] or 0)*r["m"]["rated"] for r in group)/total("rated") if total("rated") else None
+            elif key=="rate":v=100*total("good")/total("denom") if total("denom") else None
+            else:v=total(key)
+            ids=[pid for r in group for pid in r["plot_ids"]]
+            self.draw_rows.append(dict(key=month_text(start),end_month=start+step-1,label=period_name(start,start+step-1,step),value=v,plot_ids=ids))
+        self.draw_rows.extend(r for r in self.rows if not r["key"])
+
+    def resizeEvent(self,event):
+        self.fit_periods();self.shapes=[];self.hot=-1;super().resizeEvent(event)
 
     def paintEvent(self,e):
         p=QPainter(self);p.setRenderHint(QPainter.Antialiasing);self.shapes=[]
@@ -44,22 +74,23 @@ class GroupChart(QWidget):
 
     def axis(self,p,rows,left,right,top,bottom):
         key=self.spec["metric"];c=theme()
-        mx=5 if key=="average" else 100 if key=="rate" else max([1]+[r["value"] or 0 for r in rows])
-        ticks=range(6) if key=="average" else (0,25,50,75,100) if key=="rate" else sorted({0,mx//2,mx})
+        lo,mx,ticks=axis_range([r["value"] for r in rows],key,self.spec["chart"]=="bar")
         for n in ticks:
-            y=bottom-(bottom-top)*n/mx;p.setPen(QPen(QColor(c.line),1));p.drawLine(QPointF(left,y),QPointF(right,y))
-            textline(p,QRectF(0,y-10,left-6,20),str(n)+("%" if key=="rate" else ""),c.muted,11,align=Qt.AlignRight|Qt.AlignVCenter)
-        return mx
+            y=bottom-(bottom-top)*(n-lo)/(mx-lo);p.setPen(QPen(QColor(c.line),1));p.drawLine(QPointF(left,y),QPointF(right,y))
+            textline(p,QRectF(0,y-10,left-6,20),f"{n:g}"+("%" if key=="rate" else ""),c.muted,11,align=Qt.AlignRight|Qt.AlignVCenter)
+        return lo,mx
 
     def columns(self,p):
         key=self.spec["metric"];left,right,top,bottom=42,self.width()-15,26,self.height()-42;c=theme()
-        mx=self.axis(p,self.rows,left,right,top,bottom);slot=(right-left)/len(self.rows);bw=min(92,slot*.55)
-        for i,r in enumerate(self.rows):
+        rows=self.draw_rows;_,mx=self.axis(p,rows,left,right,top,bottom);slot=(right-left)/len(rows);bw=min(92,max(1,slot*.55))
+        stride=max(1,ceil(78/max(1,slot)))
+        for i,r in enumerate(rows):
             x=left+slot*(i+.5);v=r["value"];height=(v or 0)/mx*(bottom-top)
             if height:rounded(p,QRectF(x-bw/2,bottom-height,bw,height),4,c.series[i%len(c.series)],c.ink if self.hot==i else None)
-            textline(p,QRectF(x-slot/2,bottom-height-23,slot,21),model.format_value(key,v),c.ink,12,QFont.DemiBold,Qt.AlignCenter)
-            textline(p,QRectF(x-slot/2+3,bottom+4,slot-6,29),self.axis_label(r),c.muted,11,align=Qt.AlignCenter)
-            self.add_rect(QRectF(x-slot/2+1,top-10,slot-2,bottom-top+41),i)
+            if slot>=32:textline(p,QRectF(x-slot/2,bottom-height-23,slot,21),model.format_value(key,v),c.ink,12,QFont.DemiBold,Qt.AlignCenter)
+            if i%stride==0:
+                room=max(slot,76);textline(p,QRectF(max(0,min(self.width()-room,x-room/2)),bottom+4,room-3,29),self.axis_label(r),c.muted,11,align=Qt.AlignCenter)
+            self.add_rect(QRectF(x-slot/2,top-10,slot,bottom-top+41),i)
 
     def bars(self,p):
         key=self.spec["metric"];mx=5 if key=="average" else 100 if key=="rate" else max([1]+[r["value"] or 0 for r in self.rows])
@@ -106,7 +137,7 @@ class GroupChart(QWidget):
 
     def line(self,p):
         key=self.spec["metric"];dim=self.spec["dimension"];c=theme()
-        entries=[(i,r) for i,r in enumerate(self.rows) if self.category_axis or r["key"]]
+        entries=[(i,r) for i,r in enumerate(self.draw_rows) if self.category_axis or r["key"]]
         if not any(r["value"] is not None for _,r in entries):self.empty(p,"没有可定位的数值，详细分组见下表");return
         def coord(i,r):
             if self.category_axis:return i
@@ -116,20 +147,21 @@ class GroupChart(QWidget):
         lo=coord(*entries[0]);hi=coord(*entries[-1])
         top=25;bottom=self.height()-37;left=43;right=self.width()-(16 if self.category_axis else 36)
         slot=(right-left)/len(entries)
-        mx=self.axis(p,[r for _,r in entries],left,right,top,bottom)
+        base,mx=self.axis(p,[r for _,r in entries],left,right,top,bottom)
         last=None;last_coord=None;last_label=-100
         for i,r in entries:
             n=coord(i,r);x=left+slot*(i+.5) if self.category_axis else (left+right)/2 if hi==lo else left+(right-left)*(n-lo)/(hi-lo)
-            if self.category_axis or x-last_label>65:
-                width=slot-4 if self.category_axis else 76
-                textline(p,QRectF(x-width/2,bottom+4,width,24),self.axis_label(r),c.muted,11,align=Qt.AlignCenter);last_label=x
+            if x-last_label>65 or len(entries)<=3:
+                width=max(67,slot-4) if self.category_axis else 76
+                textline(p,QRectF(max(0,min(self.width()-width,x-width/2)),bottom+4,width,24),self.axis_label(r),c.muted,11,align=Qt.AlignCenter);last_label=x
             if r["value"] is None:last=None;continue
-            pt=QPointF(x,bottom-(bottom-top)*r["value"]/mx)
+            pt=QPointF(x,bottom-(bottom-top)*(r["value"]-base)/(mx-base))
             if last is not None:
                 p.setPen(QPen(QColor(c.accent),2,Qt.DashLine if n-last_coord>1 else Qt.SolidLine));p.drawLine(last,pt)
             p.setPen(QPen(QColor(c.accent),2));p.setBrush(QColor(c.accent if i==self.hot else c.panel));p.drawEllipse(pt,5,5)
             if len(entries)<=10:textline(p,QRectF(x-32,pt.y()-20,64,18),model.format_value(key,r["value"]),c.ink,11,QFont.Medium,Qt.AlignCenter)
-            path=QPainterPath();path.addEllipse(pt,12,12);self.shapes.append((path,i));last=pt;last_coord=n
+            path=QPainterPath();path.addEllipse(pt,12,12);self.shapes.append((path,i));last=pt
+            last_coord=r.get("end_month",n) if dim=="month" and not self.category_axis else n
 
     def which(self,point):return next((i for path,i in reversed(self.shapes) if path.contains(point)),-1)
 
@@ -137,12 +169,12 @@ class GroupChart(QWidget):
         i=self.which(e.position())
         if i!=self.hot:
             self.hot=i;self.setCursor(Qt.PointingHandCursor if self.interactive and i>=0 else Qt.ArrowCursor);self.update()
-            self.setToolTip((self.rows[i]["label"]+"  ·  "+model.format_value(self.spec["metric"],self.rows[i]["value"])+("  ·  点击看片" if self.interactive else "")) if i>=0 else "")
+            self.setToolTip((self.draw_rows[i]["label"]+"  ·  "+model.format_value(self.spec["metric"],self.draw_rows[i]["value"])+("  ·  点击看片" if self.interactive else "")) if i>=0 else "")
 
     def leaveEvent(self,e):self.hot=-1;self.update();super().leaveEvent(e)
     def mouseReleaseEvent(self,e):
         i=self.which(e.position())
-        if self.interactive and e.button()==Qt.LeftButton and i>=0:self.drill.emit(self.rows[i]["label"]+" · "+model.METRICS[self.spec["metric"]],self.rows[i]["plot_ids"])
+        if self.interactive and e.button()==Qt.LeftButton and i>=0:self.drill.emit(self.draw_rows[i]["label"]+" · "+model.METRICS[self.spec["metric"]],self.draw_rows[i]["plot_ids"])
 
 
 def chart_scroll(chart):

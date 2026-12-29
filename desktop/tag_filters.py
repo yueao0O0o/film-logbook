@@ -2,13 +2,14 @@ from PySide6.QtCore import Qt,Signal
 from PySide6.QtWidgets import QFrame,QGridLayout,QHBoxLayout,QScrollArea,QSizePolicy,QWidget
 
 from .studio import Choice,label
+from .catalog import effective_tags
 
 
 def tag_index(photos,drafts=False):
     """Index every real branch as well as its leaves; identical leaves under different parents stay separate."""
     index={}
     for p in photos:
-        for path in p["hier"]+(p["pending"] if drafts else []):
+        for path in (effective_tags(p) if drafts else p["hier"]):
             parts=[s.strip() for s in path.split("|")]
             if len(parts)<2 or not all(parts):continue
             branch=index.setdefault(parts[0],{})

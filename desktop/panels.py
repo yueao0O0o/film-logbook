@@ -2,17 +2,17 @@
 import re
 from collections import defaultdict
 
-from .catalog import labels,measures
+from .catalog import labels,measures,shooting_cameras
 from .stocks import resolve
 
 FIELDS={"model":"胶卷型号","kind":"胶片大类","theme":"主题","place":"地点",
-        "rating":"星级","month":"拍摄月份","roll":"胶卷","raw_stock":"原片胶卷标签"}
+        "camera":"拍摄相机","format":"胶片规格","rating":"星级","month":"拍摄月份","roll":"胶卷","raw_stock":"原片胶卷标签"}
 DIMENSIONS={k:v for k,v in FIELDS.items() if k!="raw_stock"}
 METRICS={"n":"照片张数","rolls":"胶卷数","five":"五星张数","average":"平均星级","rate":"出片率"}
 CHARTS={"bar":"柱状图","line":"折线图","pie":"饼图","rank":"横向条形图"}
 OPS={"eq":"等于","ne":"不等于","ge":"至少 / 不早于","le":"至多 / 不晚于","empty":"未填写"}
 TAG={"theme":"主题","place":"地点","raw_stock":"胶卷"}
-ROLL={"kind":"film_kind","model":"film_model"}
+ROLL={"kind":"film_kind","model":"film_model","format":"film_format"}
 
 
 def fresh():
@@ -20,7 +20,7 @@ def fresh():
 
 
 QUANTITY_CHARTS=("bar","line","pie")
-DETAIL_DIMENSIONS=("model","roll","place","theme","month","rating")
+DETAIL_DIMENSIONS=("model","camera","roll","format","place","theme","month","rating")
 SCORE_METRICS=("average","five","rate")
 SCORE_CHARTS=("bar","line")
 
@@ -36,7 +36,7 @@ def overview_spec(raw=None):
                 detail_chart=chart if chart in QUANTITY_CHARTS else "bar",
                 detail_dimension=choice("detail_dimension",DETAIL_DIMENSIONS),detail_metric=choice("detail_metric",("n","rolls")),
                 score_dimension=choice("score_dimension",DETAIL_DIMENSIONS),score_metric=choice("score_metric",SCORE_METRICS),
-                score_chart=choice("score_chart",SCORE_CHARTS))
+                score_chart=choice("score_chart",SCORE_CHARTS),detail_camera=raw.get("detail_camera"),score_camera=raw.get("score_camera"))
 
 
 def stock_fields(spec):
@@ -104,6 +104,7 @@ def validate(spec):
 
 
 def values(p,r,field,hints):
+    if field=="camera":return shooting_cameras(p,r)
     if field in TAG:return labels(p,TAG[field])
     if field in ROLL:v=r.get(ROLL[field],"")
     elif field=="month":v=r["month"] or (r["hint"] if hints else "")
@@ -121,6 +122,7 @@ def match(rule,vals):
 
 
 def title(field,key,rolls):
+    if field=="camera":return key.replace("|"," › ") if key else "未填拍摄相机"
     if not key:return "月份未知" if field=="month" else "未标"+FIELDS[field] if field in TAG else "未识别"
     if field=="roll":return next((r["name"] for r in rolls if str(r["id"])==key),key)
     if field=="rating":return "未评分" if key=="0" else key+" 星"

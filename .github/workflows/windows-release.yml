@@ -48,6 +48,8 @@ jobs:
           python -m unittest discover -s tests -p test_live_stats.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p test_studio.py -v
+      - name: Check library management, source relinking, and explicit metadata writes
+        run: python -m unittest discover -s tests -p test_library_manager.py -v
       - name: Package the application
         run: python tools/pack_desktop.py --exiftool "$env:FILMLOG_TEST_EXIF" --output dist
       - name: Launch the standalone EXE and test its bundled dependencies
