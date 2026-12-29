@@ -2,6 +2,7 @@ import argparse
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
+from desktop import __version__
 from desktop.catalog import Catalog, resource
 from desktop.studio import setup
 from desktop.window import Window
@@ -10,6 +11,7 @@ from desktop.window import Window
 def application():
     app=QApplication.instance() or QApplication([])
     setup(app)
+    app.setApplicationVersion(__version__)
     return app
 
 

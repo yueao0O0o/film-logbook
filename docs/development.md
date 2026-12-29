@@ -1,0 +1,20 @@
+# 从源码运行
+
+桌面版使用 Python 3.9–3.11、PySide6 和 [ExifTool](https://exiftool.org/)。在仓库根目录运行：
+
+```sh
+python -m pip install -r requirements-desktop.txt
+python film_desktop.py --exiftool /path/to/exiftool
+```
+
+开发模式下可通过 `FILMLOG_MODEL` 指向 `mobilenetv2-12.onnx`，用 `--data` 指定独立测试片库。发行版已包含这两个离线组件。
+
+```sh
+python -m unittest discover -s tests -v
+python -m pip install pyinstaller
+python tools/pack_desktop.py --exiftool /path/to/exiftool --output /path/to/empty-dist
+```
+
+打包需在目标平台运行。Mac 使用 ExifTool 的 Perl 脚本及相邻的 `lib/`；Windows 将官方 64 位包中的 `exiftool(-k).exe` 改名为 `exiftool.exe`，保留相邻的 `exiftool_files/`。可用 `--model` 指定已有的官方模型，打包脚本会核对文件摘要。
+
+仓库中另有早期的只读 HTML 试用页，可用 `python tools/make_trial.py --help` 查看生成方式。个人照片、生成的页面和片库数据库不随发行版分发。
