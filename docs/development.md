@@ -17,4 +17,6 @@ python tools/pack_desktop.py --exiftool /path/to/exiftool --output /path/to/empt
 
 打包需在目标平台运行。Mac 使用 ExifTool 的 Perl 脚本及相邻的 `lib/`；Windows 将官方 64 位包中的 `exiftool(-k).exe` 改名为 `exiftool.exe`，保留相邻的 `exiftool_files/`。可用 `--model` 指定已有的官方模型，打包脚本会核对文件摘要。
 
+发布时，推送 `release/vX.Y.Z` 分支会在 Windows x64 机器上打包并启动 EXE。将同名 Release 草稿的目标设为这个提交的完整 SHA，再推送 `publish/vX.Y.Z` 分支，即可从已通过的任务取出原文件、上传并校验摘要。工作流只添加草稿附件，不自动公开版本。
+
 仓库中另有早期的只读 HTML 试用页，可用 `python tools/make_trial.py --help` 查看生成方式。个人照片、生成的页面和片库数据库不随发行版分发。
