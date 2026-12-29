@@ -1,0 +1,24 @@
+# Personal samples and generated photo data
+/private-samples/
+/local-data/
+/originals/
+/thumbnails/
+/exports/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Desktop project output
+node_modules/
+dist/
+target/
+.DS_Store
+Thumbs.db
+__pycache__/
+.venv/

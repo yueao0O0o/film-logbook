@@ -1,0 +1,4 @@
+-r requirements-trial.txt
+PySide6-Essentials>=6.7,<6.10
+numpy>=1.24,<2
+onnxruntime>=1.17,<1.21

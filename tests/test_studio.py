@@ -1,0 +1,204 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+from PIL import Image
+from PySide6.QtCore import QAbstractAnimation, QPoint, Qt, QTimer
+from PySide6.QtTest import QSignalSpy, QTest
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialogButtonBox, QMessageBox
+
+from desktop.catalog import Catalog, detail_values
+from desktop.panels import fresh
+from desktop.timeline import month_num
+from desktop.studio import Choice, META
+from desktop.window import Window
+from film_desktop import application
+
+
+def press(button):QTest.mouseClick(button,Qt.LeftButton)
+
+
+def double(view,point):
+    QTest.mouseClick(view.viewport(),Qt.LeftButton,pos=point)
+    QTest.mouseDClick(view.viewport(),Qt.LeftButton,pos=point)
+
+
+class StudioTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=application()
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();root=Path(self.tmp.name)
+        self.lib=Catalog(root/"catalog")
+        with self.lib.db() as db:
+            for rid,(name,month) in enumerate((("A","2024-07"),("B","2025-01"),("C","")),1):
+                db.execute("INSERT INTO roll(id,path,name,month) VALUES (?,?,?,?)",(rid,str(root/name),name,month))
+                for i in range(26):
+                    tags=["主题|主题 %02d"%i] if i else []
+                    db.execute("INSERT INTO photo(rid,name,rating,hier,flat) VALUES (?,?,?,?,?)",
+                               (rid,f"{i:02d}.jpg",[0,3,4,5][(i+rid)%4],json.dumps(tags),"[]"))
+        self.before=self.app.property("reduceMotion");self.app.setProperty("reduceMotion",True)
+        self.w=Window(self.lib);self.w.resize(932,680);self.w.show();self.w.activateWindow();QTest.qWait(25)
+
+    def tearDown(self):
+        self.w.close();self.w.deleteLater();self.app.processEvents()
+        self.app.setProperty("reduceMotion",self.before);self.tmp.cleanup()
+
+    def mixed_archive(self):
+        with self.lib.db() as c:
+            c.execute("UPDATE photo SET listed=0")
+            c.execute("UPDATE roll SET name='A 5219除碳' WHERE id=1")
+            c.execute("UPDATE roll SET device='哈苏',method='相机翻拍' WHERE id=2")
+            for pid,score,tags in ((1,5,["主题|街景","地点|香港","相机|F2"]),(2,0,["地点|香港"]),
+                    (3,0,["主题|夜景","相机|FM2"]),(27,4,["地点|上海","相机|F3"]),
+                    (28,3,["胶卷|实验青","主题|建筑","地点|广州","相机|F4"])):
+                c.execute("UPDATE photo SET listed=1,rating=?,hier=? WHERE id=?",(score,json.dumps(tags),pid))
+        self.w.reload();press(self.w.missing_btn)
+
+    def test_missing_queue_deduplicates_and_batch_fills_only_each_frames_gaps(self):
+        self.mixed_archive();w=self.w;s=w.sheet
+        ids=lambda:[w.wall.item(i).data(Qt.UserRole) for i in range(w.wall.count())]
+        groups={None:[2,3,27],"主题":[2,27],"胶片类型":[27],"拍摄相机":[2],"地点":[3],"评分":[2,3]}
+        for field,expected in groups.items():
+            b=w.missing_buttons[field];press(b);self.assertEqual(ids(),expected)
+            self.assertTrue(b.text().endswith(str(len(expected))))
+        press(w.missing_buttons[None]);self.assertIn("主题、拍摄相机、评分",w.wall.item(0).toolTip())
+        w.wall.selectAll();press(w.edit_btn);self.assertTrue(s.only_missing.isChecked());self.assertFalse(s.roll_btn.isVisible())
+        for field,value in (("主题","街头"),("胶片类型","5219"),("拍摄相机","F2"),("地点","广州")):
+            s.inputs[field].setEditText(value)
+        s.stars.setCurrentIndex(s.stars.findData(3));press(s.save)
+        self.assertEqual(w.counts,{"missing":0,"dirty":3});self.assertTrue(w.gallery_empty.isVisible())
+        self.assertEqual((w.byid[2]["pending"],w.byid[2]["pending_rating"]),(["主题|街头","相机|F2"],3))
+        self.assertEqual((w.byid[3]["pending"],w.byid[3]["pending_rating"]),(["地点|广州"],3))
+        self.assertEqual((w.byid[27]["pending"],w.byid[27]["pending_rating"]),(["主题|街头","胶卷|5219"],-1))
+        self.assertEqual([w.byid[i]["rating"] for i in (2,3,27)],[0,0,4])
+        press(w.dirty_btn);w.clear_filters();self.assertEqual(ids(),[2,3,27]);w.wall.selectAll()
+        with patch.object(QMessageBox,"question",return_value=QMessageBox.Yes):press(w.discard_btn)
+        self.assertEqual(w.counts,{"missing":3,"dirty":0});press(w.missing_btn);self.assertEqual(ids(),[2,3,27])
+
+    def test_fill_shared_roll_from_queue_keeps_unsaved_photo_fields_and_other_roll_unchanged(self):
+        self.mixed_archive();w=self.w;s=w.sheet;press(w.missing_buttons["胶片类型"])
+        w.wall.selectAll();press(w.edit_btn);self.assertTrue(s.inputs["胶片类型"].hasFocus())
+        s.inputs["主题"].setEditText("室内")
+        def fill_dialog():
+            d=QApplication.activeModalWidget()
+            fields={v.accessibleName():v for v in d.findChildren(Choice)}
+            try:
+                fields["整卷胶卷型号"].setEditText("XQ-88 除碳");fields["整卷拍摄相机"].setEditText("Leica M6")
+            finally:press(d.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok))
+        QTimer.singleShot(0,fill_dialog);press(s.roll_btn)
+        self.assertTrue(s.isVisible());self.assertEqual(s.inputs["主题"].currentText(),"室内")
+        self.assertEqual(w.rollmap[2]["film_model"],"XQ-88 · 除碳");self.assertEqual(w.rollmap[1]["shooting_camera"],"")
+        self.assertEqual(detail_values(w.byid[27],w.rollmap[2],"拍摄相机"),["F3"])
+        self.assertEqual((w.byid[27]["missing"],w.counts["dirty"],w.wall.count()),(("主题",),0,0))
+        press(s.save);self.assertEqual((w.byid[27]["missing"],w.byid[27]["pending"]),((),["主题|室内"]))
+        press(w.missing_buttons["拍摄相机"]);self.assertEqual(w.wall.count(),1)
+        self.assertEqual(w.wall.item(0).data(Qt.UserRole),2)
+
+    def test_loupe_can_finish_a_field_and_return_to_the_remaining_queue(self):
+        self.mixed_archive();w=self.w;press(w.missing_buttons["地点"])
+        w.detail(3);w.loupe.start_edit();self.assertTrue(w.sheet.inputs["地点"].hasFocus())
+        w.sheet.inputs["地点"].setEditText("厦门");press(w.sheet.save)
+        self.assertEqual((w.wall.count(),w.byid[3]["missing"]),(0,("评分",)))
+        self.assertTrue(w.loupe.isVisible());self.assertIn("待补：评分",w.loupe.details.text())
+        self.assertTrue(w.loupe.anchor(3,True).isEmpty());QTest.keyClick(w.loupe,Qt.Key_Escape)
+        self.assertFalse(w.loupe.isVisible());self.assertTrue(w.gallery_empty.isVisible())
+        press(w.missing_buttons["评分"]);self.assertEqual(w.wall.count(),2)
+        self.assertIn("待写入",w.wall.item(1).toolTip());self.assertIn("待补：评分",w.wall.item(1).toolTip())
+
+    def test_home_covers_stay_stable_when_scrollbar_appears(self):
+        with self.lib.db() as db:db.execute("UPDATE photo SET listed=0 WHERE rid=3")
+        w=self.w;w.reload();bar=w.folders.verticalScrollBar()
+        w.resize(1240,900);QTest.qWait(80)
+        self.assertEqual(w.folders.count(),2);self.assertEqual(bar.maximum(),0)
+        sizes=(w.folders.gridSize(),w.faves.gridSize())
+        w.resize(1240,640);QTest.qWait(80)
+        self.assertGreater(bar.maximum(),0)
+        self.assertEqual((w.folders.gridSize(),w.faves.gridSize()),sizes)
+        w.resize(1240,810);QTest.qWait(100)
+        changes=QSignalSpy(bar.rangeChanged);QTest.qWait(160)
+        self.assertEqual(changes.count(),0)
+
+    def test_portrait_landscape_strip_and_independent_covers(self):
+        w=self.w
+        with self.lib.db() as c:
+            c.execute("UPDATE photo SET rating=0");c.execute("UPDATE photo SET rating=5 WHERE id IN(1,2)")
+        for pid,size in ((1,(100,150)),(2,(150,100))):
+            Image.new("RGB",size,"blue").save(self.lib.thumb(pid))
+        w.change_cover(1,2);w.change_cover(None,1);QTest.qWait(60)
+        self.assertEqual(w.folders.item(0).data(META)["pid"],2)
+        self.assertEqual(w.faves.item(0).data(Qt.UserRole),1)
+        a,b=(w.faves.visualItemRect(w.faves.item(i)) for i in (0,1))
+        self.assertEqual(a.height(),b.height());self.assertLess(a.width(),a.height());self.assertGreater(b.width(),b.height())
+        self.lib.stage([1],rating=3);w.reload()
+        self.assertEqual(w.faves.count(),1);self.assertEqual(w.faves.item(0).data(Qt.UserRole),2)
+        w.change_cover(None,None);self.assertEqual(w.folders.item(0).data(META)["pid"],2)
+
+    def test_custom_line_opens_only_rated_frames_and_keeps_unknown_month_in_detail(self):
+        w=self.w;s=w.stats;pid=self.lib.save_panel(None,"每月均分",dict(fresh(),chart="line",dimension="month",metric="average"))
+        s.load_panels(pid);w.show_stats();QTest.qWait(80)
+        plot=s.custom.chart;plot.grab();self.assertEqual(len(plot.shapes),2)
+        self.assertEqual([r["key"] for r in s.custom.rows],["2024-07","2025-01",""])
+        path,i=plot.shapes[0];QTest.mouseClick(plot,Qt.LeftButton,pos=path.boundingRect().center().toPoint())
+        self.assertIs(w.pages.currentWidget(),w.gallery);self.assertGreater(w.wall.count(),0);self.assertLess(w.wall.count(),26)
+        self.assertTrue(all(w.byid[pid]["rid"]==1 and w.byid[pid]["rating"]>0 for pid in w.drill_ids))
+        press(w.back_btn);self.assertIs(w.pages.currentWidget(),s);self.assertEqual(s.panel_select.currentData(),pid)
+
+    def test_brush_then_drill_returns_to_same_group_table_and_chart(self):
+        w=self.w;s=w.stats;press(w.stats_btn);s.dimension.setCurrentIndex(s.dimension.findData("roll"));press(s.table_btn)
+        press(s.switch.buttons["line"]);QTest.qWait(10)
+        self.assertEqual(s.table.rowCount(),3);self.assertEqual(len(s.plot.points),2)
+        x=round(s.plot.project(month_num("2024-07")));y=s.plot.height()-32
+        QTest.mousePress(s.plot,Qt.LeftButton,pos=QPoint(x-12,y));QTest.mouseMove(s.plot,QPoint(x+12,y))
+        QTest.mouseRelease(s.plot,Qt.LeftButton,pos=QPoint(x+12,y))
+        self.assertEqual(s.span,(month_num("2024-07"),)*2);self.assertEqual(s.table.rowCount(),1)
+        self.assertIn("26 张照片 · 1 卷",s.summary.text());self.assertEqual(s.table.item(0,7).text(),"2024-07")
+        s.dimension.setCurrentIndex(s.dimension.findData("theme"));t=s.table;cell=t.item(19,0)
+        t.scrollToItem(cell,QAbstractItemView.PositionAtTop);QTest.qWait(8)
+        double(t,t.visualItemRect(cell).center());self.app.processEvents()
+        self.assertIs(w.pages.currentWidget(),w.gallery);self.assertEqual(w.wall.count(),1)
+        old=t.verticalScrollBar().value();press(w.back_btn)
+        self.assertIs(w.pages.currentWidget(),s);self.assertTrue(s.switch.buttons["line"].isChecked());self.assertTrue(t.isVisible())
+        self.assertEqual(t.verticalScrollBar().value(),old);self.assertEqual(t.currentRow(),19);self.assertEqual(s.span,(month_num("2024-07"),)*2)
+        press(s.reset);s.dimension.setCurrentIndex(s.dimension.findData("roll"));self.assertEqual(s.table.rowCount(),3)
+
+    def test_gallery_selection_drafts_and_loupe_survive_layout_changes(self):
+        w=self.w;wall=w.wall
+        QTest.mouseClick(w.folders.viewport(),Qt.LeftButton,pos=w.folders.visualItemRect(w.folders.item(0)).center())
+        self.assertEqual(wall.count(),26);one=wall.item(0);two=wall.item(1)
+        QTest.mouseClick(wall.viewport(),Qt.LeftButton,pos=wall.visualItemRect(one).center())
+        QTest.mouseClick(wall.viewport(),Qt.LeftButton,Qt.ControlModifier,pos=wall.visualItemRect(two).center())
+        targets=set(w.ids());self.assertEqual(len(targets),2)
+        w.zoom.setValue(237);press(w.mode_buttons[1]);press(w.mode_buttons[0]);self.assertEqual(set(w.ids()),targets)
+        press(w.edit_btn);w.sheet.inputs["主题"].setEditText("夜景");press(w.sheet.dismiss)
+        self.assertFalse(w.sheet.isVisible());self.assertFalse(any(p["pending"] for p in self.lib.snapshot()[1]))
+        press(w.edit_btn);w.sheet.inputs["主题"].setEditText("夜景");press(w.sheet.save)
+        self.assertEqual({p["id"] for p in self.lib.snapshot()[1] if p["pending"]==["主题|夜景"]},targets)
+        self.assertEqual(wall.item(0).data(META)["status"],"待写入");self.assertEqual(set(w.ids()),targets)
+        w.toast.hide()
+        double(wall,wall.visualItemRect(wall.item(0)).center());self.assertTrue(w.loupe.isVisible())
+        QTest.keyClick(w.loupe,Qt.Key_Right);second=wall.item(1).data(Qt.UserRole)
+        self.assertEqual(w.loupe.seq[w.loupe.index],second)
+        w.loupe.start_edit();self.assertTrue(w.loupe.isVisible() and w.sheet.isVisible())
+        w.sheet.stars.setCurrentIndex(w.sheet.stars.findData(5));press(w.sheet.save)
+        self.assertFalse(w.sheet.isVisible());self.assertTrue(w.loupe.isVisible())
+        self.assertIn("待写入",w.loupe.stars.text());self.assertEqual(w.loupe.byid[second]["pending_rating"],5)
+        QTest.keyClick(QApplication.focusWidget(),Qt.Key_Escape)
+        self.assertFalse(w.loupe.isVisible());self.assertEqual(wall.currentItem().data(Qt.UserRole),second)
+
+    def test_chart_redraw_stays_on_page_and_drill_respects_reduced_motion(self):
+        w=self.w;press(w.stats_btn);s=w.stats
+        s.plot.grab();QTest.mouseClick(s.plot,Qt.LeftButton,pos=s.plot.points[0][0].toPoint())
+        self.assertIs(w.pages.currentWidget(),w.gallery);self.assertFalse(w.pages.veil.isVisible())
+        w.go_back();self.app.setProperty("reduceMotion",False);press(s.switch.buttons["pie"])
+        self.assertFalse(w.pages.veil.isVisible());s.plot.grab()
+        QTest.mouseClick(s.plot,Qt.LeftButton,pos=s.plot.points[0][0].toPoint())
+        self.assertIs(w.pages.currentWidget(),w.gallery);self.assertTrue(w.pages.veil.isVisible())
+        self.assertEqual(w.pages.veil.anim.a.state(),QAbstractAnimation.Running)
+
+
+if __name__=="__main__":unittest.main()

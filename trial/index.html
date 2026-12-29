@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light">
+  <title>胶片手记 · 接触印样</title>
+  <style>/* TRIAL_STYLE */</style>
+</head>
+<body>
+  <header class="mast"><div class="frame mast-inner">
+    <div><div class="eyebrow">FILM LOGBOOK <span>/</span> 本地档案</div><h1>胶片手记</h1></div>
+    <div class="archive"><strong id="total"></strong><small>Lightroom 原始标签与评分已保留</small></div>
+  </div></header>
+  <main class="frame">
+    <h2 class="section-label">选择胶卷</h2>
+    <nav aria-label="胶卷" id="rolls"></nav>
+    <div class="layout">
+      <section class="sheet" aria-labelledby="roll-title">
+        <div class="eyebrow">CONTACT SHEET <span>/</span> 接触印样</div>
+        <h2 id="roll-title"></h2>
+        <div class="filters">
+          <label>星级<select id="rating-filter">
+            <option value="all">全部星级</option><option value="high">4–5 星</option>
+            <option value="5">5 星</option><option value="4">4 星</option><option value="3">3 星</option>
+            <option value="2">2 星</option><option value="1">1 星</option><option value="none">未评分</option>
+          </select></label>
+          <label>关键词<select id="tag-filter"></select></label>
+          <button id="clear" type="button" class="link">清除筛选</button>
+        </div>
+        <div class="count-row"><strong id="count" aria-live="polite"></strong><span>点击照片可查看或补标</span></div>
+        <div id="wall" class="wall"></div>
+      </section>
+      <aside>
+        <section class="panel">
+          <div class="eyebrow">ROLL NOTES <span>/</span> 整卷共用</div>
+          <h2>卷档案</h2>
+          <p id="roll-facts"></p>
+          <form id="roll-form">
+            <label>拍摄月份<input id="month" type="month" pattern="[0-9]{4}-(0[1-9]|1[0-2])" placeholder="YYYY-MM"></label>
+            <button type="button" class="hint" id="month-hint"></button>
+            <label>冲洗工艺<input id="process" type="text" placeholder="例如 C-41；未知可留空"></label>
+            <label>数字化方式<select id="method"><option value="">未知</option><option>扫描</option><option>相机翻拍</option><option>其他</option></select></label>
+            <label>扫描或翻拍设备<input id="device" type="text" placeholder="例如扫描仪型号"></label>
+            <button type="button" class="hint" id="device-hint"></button>
+            <button type="submit" class="primary">保存卷档案</button>
+          </form>
+          <p id="roll-message" role="status" class="message"></p>
+        </section>
+        <section class="panel backup">
+          <h3>补录备份</h3>
+          <p>补录保存在当前浏览器。换电脑或浏览器时，带上试用页和导出的补录文件。</p>
+          <div class="actions"><button type="button" id="export">导出补录</button><button type="button" id="restore">载入补录</button></div>
+          <input id="backup-file" type="file" accept="application/json,.json" hidden>
+          <p id="backup-message" role="status" class="message"></p>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <dialog id="detail" aria-labelledby="photo-name">
+    <div class="detail-head"><div><div class="eyebrow">FRAME NOTES <span>/</span> 单张照片</div><h2 id="photo-name"></h2></div><button type="button" id="close">关闭</button></div>
+    <div class="detail-body"><div class="lightbox"><img id="large" alt="所选照片预览"></div>
+      <form id="photo-form">
+        <h3>原片记录</h3><p id="original"></p><div id="original-tags" class="tags"></div>
+        <label>档案评分<select id="photo-rating"><option value="">未评分</option><option value="1">1 星</option><option value="2">2 星</option><option value="3">3 星</option><option value="4">4 星</option><option value="5">5 星</option></select></label>
+        <label>补充标签<textarea id="extra" rows="4" placeholder="每行一个，例如：主题|街头"></textarea></label>
+        <small>原片标签保留。需要分层时，用 | 分开类别和标签。</small>
+        <button type="submit" class="primary">保存本张</button><p id="photo-message" role="status" class="message"></p>
+      </form>
+    </div>
+  </dialog>
+  <footer class="frame">胶片手记 · 本地试用版 <span>仅包含预览图，补录不会写回 JPG</span></footer>
+  <script id="catalog" type="application/json"><!-- TRIAL_DATA --></script>
+  <script>/* TRIAL_JS */</script>
+</body>
+</html>

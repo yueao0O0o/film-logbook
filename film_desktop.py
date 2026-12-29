@@ -1,0 +1,39 @@
+import argparse
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from desktop.catalog import Catalog, resource
+from desktop.studio import setup
+from desktop.window import Window
+
+
+def application():
+    app=QApplication.instance() or QApplication([])
+    setup(app)
+    return app
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument("--data");parser.add_argument("--exiftool")
+    parser.add_argument("--smoke-test",action="store_true")
+    parser.add_argument("--check-install",action="store_true")
+    args,_=parser.parse_known_args()
+    lib=Catalog(args.data,args.exiftool)
+    if args.check_install:
+        import onnxruntime as ort
+        import numpy as np
+        assert lib.exif_run(["-ver"]).strip()
+        session=ort.InferenceSession(str(resource("mobilenetv2-12.onnx")),providers=["CPUExecutionProvider"])
+        assert session.run(None,{session.get_inputs()[0].name:np.zeros((1,3,224,224),np.float32)})[0].shape==(1,1000)
+        return 0
+    app=application();window=Window(lib);window.show()
+    if args.smoke_test:
+        window.show_stats();window.quick("missing")
+        first=next((p for p in window.photos if p["missing"]),None)
+        if first:window.edit([first["id"]])
+        QTimer.singleShot(300,app.quit)
+    return app.exec()
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

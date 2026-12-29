@@ -1,0 +1,170 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+from PySide6.QtCore import Qt,QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+from desktop.catalog import Catalog
+from desktop.panel_editor import PanelEditor
+from desktop.stat_controls import RollPicker
+from desktop.timeline import month_num
+from desktop.window import Window
+from film_desktop import application
+
+
+class LiveStatsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=application()
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.lib=Catalog(Path(self.tmp.name))
+        with self.lib.db() as c:
+            for i,name,month in ((1,"A 5219","2024-07"),(2,"B 5219","2024-08"),(3,"C HP5","")):
+                c.execute("INSERT INTO roll(id,name,path,month) VALUES(?,?,?,?)",(i,name,str(i),month))
+            for i,score,tags in (
+                    (11,5,["拍摄机器|尼康|F2","拍摄机器|尼康","地点|香港","型号|机身"]),
+                    (12,2,["拍摄机器|佳能|AE-1","地点|广州"]),(13,0,["拍摄机器|尼康|FM2","地点|香港"]),
+                    (21,4,["拍摄机器|尼康|F2","地点|上海"]),(22,5,["拍摄机器|尼康特制","地点|香港"]),
+                    (31,3,["拍摄机器|佳能|F2","镜头|尼康","地点|深圳"])):
+                c.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(?,?,?,?,?,'[]')",
+                          (i,i//10,str(i)+".jpg",score,json.dumps(tags)))
+        self.motion=self.app.property("reduceMotion");self.app.setProperty("reduceMotion",True)
+        self.w=Window(self.lib);self.w.resize(1030,750);self.w.show();self.w.show_stats();QTest.qWait(20)
+        self.s=self.w.stats
+
+    def tearDown(self):
+        self.w.close();self.w.deleteLater();self.app.processEvents()
+        self.app.setProperty("reduceMotion",self.motion);self.tmp.cleanup()
+
+    def modal(self,button,kind,body):
+        errors=[]
+        def run():
+            d=QApplication.activeModalWidget()
+            try:self.assertIsInstance(d,kind);body(d)
+            except BaseException as err:
+                errors.append(err)
+                if d:d.reject()
+        QTimer.singleShot(0,run);QTest.mouseClick(button,Qt.LeftButton)
+        if errors:raise errors[0]
+
+    def select_rolls(self,button,ids,cancel=False):
+        def edit(d):
+            self.assertEqual(d.list.count(),3)
+            d.set_all(ids is None)
+            for i in d.items():
+                if ids and i.data(Qt.UserRole) in ids:QTest.mouseClick(d.list.viewport(),Qt.LeftButton,pos=d.list.visualItemRect(i).center())
+            d.search.setText("no matches")  # Searching must not uncheck hidden rolls.
+            self.assertEqual(d.selection(),ids)
+            d.reject() if cancel else d.accept()
+        self.modal(button,RollPicker,edit)
+
+    def test_overview_scope_intersects_live_tag_ancestors_and_rolls_outside_scope_remain_selectable(self):
+        w,s=self.w,self.s;self.assertIn("6 张照片 · 3 卷",s.summary.text())
+        self.select_rolls(s.roll_btn,[1]);self.assertIn("3 张照片 · 1 卷",s.summary.text())
+        w.filter_btn.click();camera=w.tag_filters.choices["拍摄机器"]
+        self.assertIn("型号",w.tag_filters.choices);self.assertIsNot(w.tag_filters.choices["型号"],w.filters["型号"])
+        camera.setCurrentIndex(camera.findData("尼康"))
+        self.assertEqual([p["id"] for p in s.visible_photos],[11,13])
+        self.select_rolls(s.roll_btn,[2],cancel=True);self.assertEqual(s.overview_view["roll_ids"],[1])
+        camera.setCurrentIndex(camera.findData("尼康|F2"));self.assertEqual([p["id"] for p in s.visible_photos],[11])
+        self.select_rolls(s.roll_btn,[2]);self.assertEqual([p["id"] for p in s.visible_photos],[21])
+        camera.setCurrentIndex(camera.findData("佳能"));self.assertIn("0 张照片 · 0 卷",s.summary.text())
+        self.select_rolls(s.roll_btn,None);self.assertEqual([p["id"] for p in s.visible_photos],[12,31])
+        self.select_rolls(s.roll_btn,[]);w.clear_filters();self.assertIn("0 张照片 · 0 卷",s.summary.text())
+        w.open_gallery();self.assertEqual(w.wall.count(),6)
+        w.show_stats();self.assertEqual(Catalog(self.lib.root).overview_view()["roll_ids"],[])
+
+    def test_detail_repaints_same_categories_and_drills_with_the_brushed_scope(self):
+        w,s=self.w,self.s;s.set_range((month_num("2024-07"),)*2)
+        s.dimension.setCurrentIndex(s.dimension.findData("place"));plot=s.group_plot;rows=plot.rows
+        self.assertEqual([(r["key"],r["value"]) for r in rows],[("香港",2),("广州",1)])
+        images=[]
+        for chart in ("bar","line","pie"):
+            QTest.mouseClick(s.switch.buttons[chart],Qt.LeftButton);QTest.qWait(5)
+            images.append(plot.grab().toImage());self.assertIs(s.group_plot,plot);self.assertIs(plot.rows,rows)
+            self.assertEqual((plot.spec["dimension"],plot.spec["metric"],plot.spec["chart"]),("place","n",chart))
+            self.assertTrue(s.plot.isVisible() and plot.isVisible());self.assertTrue(s.reset.isVisible())
+            path=next(path for path,i in reversed(plot.shapes) if i==0)
+            QTest.mouseClick(plot,Qt.LeftButton,pos=path.boundingRect().center().toPoint())
+            self.assertEqual(w.drill_ids,{11,13});w.go_back()
+            self.assertEqual(s.span,(month_num("2024-07"),)*2);self.assertTrue(s.switch.buttons[chart].isChecked())
+        self.assertTrue(all(images[i]!=images[j] for i,j in ((0,1),(1,2),(0,2))))
+        s.measure.setCurrentIndex(s.measure.findData("rolls"));self.assertTrue(all(r["value"]==1 for r in plot.rows))
+        s.switch.buttons["line"].click();self.assertEqual([r["value"] for r in plot.rows],[1,1])
+
+    def test_calendar_counts_stocks_rated_only_means_and_independent_layers(self):
+        w,s=self.w,self.s
+        with self.lib.db() as db:
+            db.execute("UPDATE roll SET name='202407 B 5219除碳',month='' WHERE id=2")
+            db.execute("UPDATE photo SET rating=0 WHERE id=22")
+            db.execute("INSERT INTO roll(id,name,path,month) VALUES(4,'D 5219','4','2024-07')")
+            db.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(41,4,'unrated.jpg',0,'[]','[]')")
+        w.reload();plot=s.plot;plot.grab()
+        self.assertEqual([(len(g["ids"]),len(g["rolls"])) for g in plot.months[month_num("2024-07")]["stocks"]],[(4,2),(2,1)])
+        self.assertEqual([pt[2] for pt in plot.points],[[11,12],[21]])
+        self.assertEqual([b[1] for b in plot.bars],["n","rolls","n","rolls"])
+        self.assertIn("7 张照片 · 4 卷",s.summary.text())
+        s.score_mode.setCurrentIndex(1);plot.grab()
+        self.assertEqual(set(plot.points[0][2]),{11,12,21});self.assertAlmostEqual(plot.months[month_num("2024-07")]["average"],11/3)
+        self.assertTrue(plot.points[0][3])
+        for key,expected in (("n",["rolls","rolls"]),("average",["rolls","rolls"]),("rolls",[])):
+            s.layers[key].click();plot.grab();self.assertEqual([b[1] for b in plot.bars],expected)
+            self.assertEqual(len(plot.points),int(s.layers["average"].isChecked()));self.assertEqual(len(s.visible_photos),7)
+        self.assertEqual(self.lib.overview_view()["layers"],[])
+        s.layers["n"].click();plot.grab();hit=plot.bars[0]
+        QTest.mouseClick(plot,Qt.LeftButton,pos=hit[0].center().toPoint());self.assertEqual(w.drill_ids,{11,12,13,41});w.go_back()
+        s.hints.setChecked(False);plot.grab();self.assertEqual(len(plot.bars),1)
+        s.dimension.setCurrentIndex(s.dimension.findData("month"));s.switch.buttons["line"].click();s.group_plot.grab()
+        self.assertEqual([(r["key"],r["value"]) for r in s.group_plot.rows],[("2024-07",4),("",3)])
+        self.assertEqual(len(s.group_plot.shapes),2)
+        s.set_range((month_num("2024-07"),)*2);self.assertEqual([p["id"] for p in s.visible_photos],[11,12,13,41])
+
+    def test_legacy_overview_preserves_roll_scope_and_converts_style_only_for_detail(self):
+        from desktop.statistics import Stats
+        with self.lib.db() as db:db.execute("INSERT OR REPLACE INTO stat_overview VALUES(1,?)",(json.dumps(dict(chart="pie",metric="five",roll_ids=[2])),))
+        s=Stats(Catalog(self.lib.root));s.set_data(self.w.rolls,self.w.photos)
+        self.assertTrue(all(w.isChecked() for w in s.layers.values()));self.assertTrue(s.switch.buttons["pie"].isChecked())
+        self.assertEqual([p["id"] for p in s.visible_photos],[21,22]);self.assertEqual(s.group_plot.rows[0]["value"],2)
+        s.layers["rolls"].click();s.switch.buttons["line"].click();s.measure.setCurrentIndex(s.measure.findData("rolls"))
+        reopened=Stats(Catalog(self.lib.root));reopened.set_data(self.w.rolls,self.w.photos)
+        self.assertFalse(reopened.layers["rolls"].isChecked());self.assertTrue(reopened.switch.buttons["line"].isChecked())
+        self.assertEqual(reopened.group_plot.spec["metric"],"rolls");self.assertEqual(len(reopened.visible_photos),2)
+        reopened.deleteLater();s.deleteLater()
+
+    def test_new_panel_preview_live_switch_and_independent_saved_scope(self):
+        w,s=self.w,self.s;self.select_rolls(s.roll_btn,[3])
+        def create(d):
+            self.assertIsNone(d.roll_ids);self.assertIn("3 卷 · 6 张",d.message.text())
+            d.name.setText("双卷相机");self.select_rolls(d.roll_btn,[1,2])
+            d.measure.setCurrentIndex(d.measure.findData("average"));d.switch.buttons["line"].click()
+            self.assertEqual([r["key"] for r in d.preview_chart.rows],["2024-07","2024-08"])
+            self.assertIn("2 卷 · 5 张",d.message.text());self.assertEqual(d.dim.currentData(),"model");d.save()
+        self.modal(s.new_btn,PanelEditor,create)
+        pid=s.panel_select.currentData();self.assertIsNotNone(pid);v=s.custom
+        for style,dim,metric in (("pie","model","n"),("rank","model","average"),("bar","model","average"),("line","month","average")):
+            v.switch.buttons[style].click();self.assertEqual((v.chart.spec["dimension"],v.chart.spec["metric"]),(dim,metric))
+            self.assertEqual((v.totals["n"],v.totals["rolls"]),(5,2))
+        self.select_rolls(v.roll_btn,[2]);self.assertEqual(v.totals["n"],2)
+        prior=Catalog(self.lib.root).panels()[0]["spec"]
+        self.assertEqual((prior["chart"],prior["dimension"],prior["metric"],prior["roll_ids"]),("line","model","average",[2]))
+        with self.lib.db() as c:
+            raw=json.loads(c.execute("SELECT spec FROM stat_panel WHERE id=?",(pid,)).fetchone()[0])
+        self.assertEqual((raw["chart"],raw["dimension"]),("line","month"))
+        s.load_panels();self.assertIn("1 张照片 · 1 卷",s.summary.text())
+        s.load_panels(pid);self.assertTrue(v.switch.buttons["line"].isChecked());self.assertEqual(v.totals["n"],2)
+
+    def test_reload_replaces_obsolete_branches_and_keeps_remaining_tag_filters(self):
+        w,s=self.w,self.s
+        c=w.tag_filters.choices["地点"];c.setCurrentIndex(c.findData("香港"))
+        c=w.tag_filters.choices["拍摄机器"];c.setCurrentIndex(c.findData("尼康特制"))
+        self.assertEqual([p["id"] for p in s.photos],[22])
+        with self.lib.db() as db:db.execute("UPDATE photo SET hier=? WHERE id=22",(json.dumps(["镜头|佳能","天气|晴","地点|香港"]),))
+        self.lib.stage([12],["仅草稿|未写入"]);w.reload()
+        self.assertIn("天气",w.tag_filters.choices);self.assertNotIn("仅草稿",w.tag_filters.choices)
+        self.assertEqual(w.tag_filters.choices["拍摄机器"].findData("尼康特制"),-1)
+        self.assertEqual({p["id"] for p in s.photos},{11,13,22})
+        w.home();self.assertIn("仅草稿",w.tag_filters.choices);w.show_stats();self.assertNotIn("仅草稿",w.tag_filters.choices)
