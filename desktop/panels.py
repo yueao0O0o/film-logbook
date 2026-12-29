@@ -3,7 +3,7 @@ import re
 from collections import defaultdict
 
 from .catalog import labels,measures,shooting_cameras
-from .stocks import resolve
+from .stocks import CINESTILL_800T,REMOVED_SUFFIX,resolve
 
 FIELDS={"model":"胶卷型号","kind":"胶片大类","theme":"主题","place":"地点",
         "camera":"拍摄相机","format":"胶片规格","rating":"星级","month":"拍摄月份","roll":"胶卷","raw_stock":"原片胶卷标签"}
@@ -27,6 +27,12 @@ TIMELINE_MIN_HEIGHT=280
 TIMELINE_MAX_HEIGHT=1600
 
 
+def hidden_groups(groups):
+    keys=groups.get("model",())
+    if CINESTILL_800T+REMOVED_SUFFIX not in keys:return groups
+    return dict(groups,model=sorted((set(keys)-{CINESTILL_800T+REMOVED_SUFFIX})|{CINESTILL_800T}))
+
+
 def overview_spec(raw=None):
     raw=raw or {}
     chart=raw.get("detail_chart",raw.get("chart"))
@@ -34,8 +40,12 @@ def overview_spec(raw=None):
         value=raw.get(key)
         return value if value in options else options[0]
     height=raw.get("timeline_height")
+    span=raw.get("month_range")
+    if not (isinstance(span,(list,tuple)) and len(span)==2 and all(type(n) is int for n in span) and 1900*12<=span[0]<=span[1]<2100*12):span=None
     return dict(roll_ids=raw.get("roll_ids"),layers=raw.get("layers",["average","n","rolls"]),
                 timeline_height=max(TIMELINE_MIN_HEIGHT,min(TIMELINE_MAX_HEIGHT,height)) if type(height) is int else None,
+                timeline_step=choice("timeline_step",(1,3,12)),month_range=span,
+                detail_hidden=hidden_groups(raw.get("detail_hidden",{})),score_hidden=hidden_groups(raw.get("score_hidden",{})),
                 monthly_score=raw.get("monthly_score",False),
                 detail_chart=chart if chart in QUANTITY_CHARTS else "bar",
                 detail_dimension=choice("detail_dimension",DETAIL_DIMENSIONS),detail_metric=choice("detail_metric",("n","rolls")),
@@ -71,6 +81,7 @@ def stored_spec(spec):
 
 def load_spec(raw):
     spec=raw.copy();axes=spec.pop("preferred_axes",{});spec.update(axes)
+    if "hidden_groups" in spec:spec["hidden_groups"]=hidden_groups(spec["hidden_groups"])
     return stock_fields(spec)
 
 

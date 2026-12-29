@@ -181,8 +181,12 @@ class ManagerUiTests(unittest.TestCase):
                     tags=["拍摄机器|尼康","拍摄机器|尼康|F2"] if j==0 else []
                     c.execute("INSERT INTO photo(rid,name,rating,hier,flat) VALUES(?,?,?,?, '[]')",(rid,f"{j}.jpg",4+(i%9==0 and j==1),json.dumps(tags)))
         w.reload();w.resize(880,690);w.show_stats();self.app.processEvents();s=w.stats;t=s.plot;t.grab()
-        self.assertGreater(t.step,1);self.assertLessEqual(t.calendar_edges()[-1],t.width());self.assertLess(t.width(),w.width())
-        self.assertEqual(sum(len(ids) for _,k,_,ids in t.bars if k=="n"),144)
+        for step in (1,3,12):
+            s.grain.setCurrentIndex(s.grain.findData(step));t.grab()
+            self.assertEqual(t.step,step);self.assertLessEqual(t.calendar_edges()[-1],t.width());self.assertLess(t.width(),w.width())
+            self.assertEqual(len(t.markers),72);self.assertEqual(len({r.center().x() for r,_,_ in t.markers}),72)
+            self.assertEqual(sum(len(ids) for _,k,_,ids in t.bars if k=="n"),144)
+            self.assertEqual(lib.overview_view()["timeline_step"],step)
         for card in (s.quantity,s.scores):
             card.dimension.setCurrentIndex(card.dimension.findData("camera"));self.assertEqual({r["key"] for r in card.rows},{"尼康|F2","Leica M6"})
             card.camera.setCurrentIndex(card.camera.findData("尼康|F2"));self.assertEqual([r["m"]["n"] for r in card.rows],[72])
@@ -190,7 +194,8 @@ class ManagerUiTests(unittest.TestCase):
             card.plot.grab();self.assertLess(len(card.plot.draw_rows),72)
             self.assertEqual((len(card.rows),card.table.source.rowCount(),card.page_count),(72,30,3))
             self.assertLessEqual(card.plot.width(),card.viewport().width());self.assertEqual(sum(len(r["plot_ids"]) for r in card.plot.draw_rows),144)
-        end=month_num("2024-12");s.set_range((end-2,end));t.grab();self.assertEqual((t.lo,t.hi,t.step),(end-2,end,1))
+        end=month_num("2024-12");s.set_range((end-2,end));t.grab();self.assertEqual((t.lo,t.hi,t.step),(end-2,end,12))
+        self.assertEqual(len(t.markers),3)
         self.assertEqual(len(s.quantity.rows),3);self.assertEqual(len(s.visible_photos),6)
         lo,hi,_=axis_range([4.12,4.38],"average");self.assertTrue(3.5<lo<=4.12<4.38<=hi<5)
         self.assertEqual(axis_range([41,43],"n",True)[0],0)

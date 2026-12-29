@@ -83,6 +83,7 @@ MATCHERS=[(s,re.compile(s.pattern,re.I)) for s in STOCKS]
 CLASS_WORDS=((NEG,r"彩色负片|彩负|colou?r negative"),(CINE,r"电影分装|分装电影|电影卷|电影负片|cine(?:ma)? film"),
              (BW,r"黑白|black\s*(?:and|&)\s*white|b&w"),(SLIDE,r"反转片|正片|slide film"))
 REMOVED_SUFFIX=" · 除碳"
+CINESTILL_800T="CineStill 800T"
 CARBON=r"(?:去除?|除)\s*[碳炭](?:层)?"
 REMJET=r"rem[\s_-]*jet"
 PROCESS=re.compile(r"(?P<plain>(?:未(?:经)?|不|非|没(?:有)?)\s*(?:进行|做|作)?\s*"+CARBON+
@@ -160,7 +161,7 @@ def resolve(folder,override="",kind_override="",aliases=()):
     if base and not known:
         base=next((name for name,pattern in aliases if pattern.fullmatch(normalize(base))),base)
     removed=bool(marker and marker.lastgroup=="removed")
-    model=base+REMOVED_SUFFIX if base and removed else base
+    model=base+REMOVED_SUFFIX if base and removed and base!=CINESTILL_800T else base
     return dict(film_model=model,film_kind=kind_override or kind,film_icon=model if known else "")
 
 

@@ -1,14 +1,14 @@
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLayout, QMenu, QMessageBox,
-                               QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
+from PySide6.QtCore import QDate,QPoint, Qt, Signal
+from PySide6.QtWidgets import (QCheckBox,QDateEdit, QDialog, QFrame, QHBoxLayout, QLayout, QMenu, QMessageBox,
+                               QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
 
 from .panel_chart import GroupChart, GroupDetails, PanelView, chart_scroll
 from .panel_editor import PanelEditor
 from .panels import (DETAIL_DIMENSIONS, DIMENSIONS, METRICS, QUANTITY_CHARTS, SCORE_CHARTS, SCORE_METRICS,
-                     TIMELINE_MAX_HEIGHT,TIMELINE_MIN_HEIGHT,compute, fresh, format_value, options, overview_spec, scoped_photos)
+                     TIMELINE_MIN_HEIGHT,compute, fresh, format_value, options, overview_spec, scoped_photos)
 from .stat_controls import ChartSwitch,PageBar,RollPicker,TimelineGrip,UnitSwitch,scope_text
 from .studio import Choice, action, icon, label
-from .timeline import LAYERS, Timeline, calendar_data, month_text
+from .timeline import LAYERS, Timeline, calendar_data, month_num, month_text
 
 
 def chart_card():
@@ -19,7 +19,7 @@ def chart_card():
 
 class DetailCard(QScrollArea):
     drill=Signal(str,object)
-    changed=Signal(str,str)
+    changed=Signal(str,object)
     page_turned=Signal(QWidget)
     PAGE_SIZE=30
 
@@ -50,6 +50,7 @@ class DetailCard(QScrollArea):
         self.plot=GroupChart(category_axis=True);self.plot.drill.connect(self.drill.emit);box.addWidget(self.plot,0,Qt.AlignLeft)
         self.top_pages=PageBar(name);box.addWidget(self.top_pages)
         self.table=GroupDetails(kind);self.table.drill.connect(self.drill.emit);self.table.setAccessibleName(name+"数据表")
+        self.table.source.hidden_changed.connect(lambda keys:self.change("hidden",{**self.hidden,self.dimension.currentData():keys}))
         box.addWidget(self.table,0,Qt.AlignLeft)
         self.bottom_pages=PageBar(name);box.addWidget(self.bottom_pages)
         for bar in (self.top_pages,self.bottom_pages):bar.turn.connect(self.turn_page)
@@ -62,6 +63,7 @@ class DetailCard(QScrollArea):
 
     def populate(self,view,rolls,photos,policy):
         spec=self.spec(view);dim=spec["dimension"];self.camera.setVisible(dim=="camera")
+        self.hidden=view[self.prefix+"hidden"];self.table.source.hidden=set(self.hidden.get(dim,()))
         if dim=="camera":
             saved=view[self.prefix+"camera"];self.camera.blockSignals(True);self.camera.clear();self.camera.addItem("全部相机",None)
             self.camera.addItem("未填拍摄相机","")
@@ -98,20 +100,22 @@ class DetailCard(QScrollArea):
         self.fit_table();self.plot.fit_periods();self.plot.update();self.fit_height()
 
     def draw(self,view):
-        spec=self.spec(view);self.switch.show_spec(spec);self.plot.populate(spec,self.rows)
-        self.plot.setFixedHeight(self.plot.preferred_height());self.fit_table();self.fit_height()
+        spec=self.spec(view);self.hidden=view[self.prefix+"hidden"];self.switch.show_spec(spec);self.table.draw_chart(self.plot,spec,self.rows)
+        self.fit_table();self.fit_height()
 
     def fit_height(self):
         layout=self.widget().layout();layout.invalidate();layout.activate()
         self.setFixedHeight(layout.sizeHint().height()+self.horizontalScrollBar().sizeHint().height()+2)
 
     def fit_table(self):
-        self.plot.setFixedWidth(max(1,self.viewport().width()-30))
+        width=max(1,self.viewport().width()-30)
+        self.plot.setFixedSize(width,self.plot.preferred_height(width))
         if hasattr(self.table,"content_width"):
             self.table.setFixedWidth(max(self.table.content_width,self.viewport().width()-28))
 
     def resizeEvent(self,event):
-        super().resizeEvent(event);self.fit_table()
+        previous=self.plot.height();super().resizeEvent(event);self.fit_table()
+        if self.plot.height()!=previous:self.fit_height()
 
     def wheelEvent(self,event):
         delta=event.pixelDelta() if not event.pixelDelta().isNull() else event.angleDelta()
@@ -119,17 +123,14 @@ class DetailCard(QScrollArea):
         super().wheelEvent(event)
 
 
-class HeightInput(QSpinBox):
-    def wheelEvent(self,event):event.ignore()
-
-
 class Stats(QWidget):
     drill=Signal(str,object)
 
     def __init__(self,library=None):
-        super().__init__();self.rolls=[];self.photos=[];self.visible_photos=[];self.scoped=[];self.span=None
+        super().__init__();self.rolls=[];self.photos=[];self.visible_photos=[]
         self.library=library;self.saved={};self.dates={};self.unknown=0
         self.overview_view=library.overview_view() if library else overview_spec()
+        self.span=tuple(self.overview_view["month_range"]) if self.overview_view["month_range"] else None
         box=QVBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(8)
         box.addWidget(label("FIELD NOTES   /   拍摄档案","kicker"))
         head=QHBoxLayout();head.addWidget(label("拍摄统计","title"));head.addStretch()
@@ -148,6 +149,18 @@ class Stats(QWidget):
         controls.addSpacing(5);controls.addWidget(label("拍摄月份","formCaption"));controls.addWidget(self.hints);controls.addWidget(self.score_mode)
         slot=QWidgetAction(self.settings);slot.setDefaultWidget(body);self.settings.addAction(slot)
         self.settings.aboutToHide.connect(lambda:self.options.setChecked(False))
+        months=QHBoxLayout();months.addWidget(label("拍摄月份","formCaption"))
+        self.start_month=QDateEdit();self.end_month=QDateEdit()
+        for edit,name in ((self.start_month,"起始月份"),(self.end_month,"结束月份")):
+            if edit is self.end_month:months.addWidget(label("至","muted"))
+            edit.setAccessibleName(name);edit.setDisplayFormat("yyyy-MM");edit.setKeyboardTracking(False)
+            edit.setCalendarPopup(True);edit.setToolTip("选择年月，起止月份均计入统计")
+            edit.setDateRange(QDate(1900,1,1),QDate(2099,12,1));months.addWidget(edit)
+            edit.dateChanged.connect(self.validate_range)
+        self.apply_months=action("应用",lambda:self.set_range(self.input_range()))
+        self.reset=action("全部月份",lambda:self.set_range(None),"close","quiet")
+        months.addWidget(self.apply_months);months.addWidget(self.reset);self.period=label("","muted");months.addWidget(self.period);months.addStretch()
+        box.addLayout(months)
         self.views=QStackedWidget();box.addWidget(self.views,1)
         self.overview_scroll=QScrollArea();self.overview_scroll.setWidgetResizable(True);self.overview_scroll.setFrameShape(QFrame.NoFrame)
         self.overview_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.views.addWidget(self.overview_scroll)
@@ -158,26 +171,21 @@ class Stats(QWidget):
         head=QHBoxLayout();head.addWidget(label("拍摄时间线","sectionTitle"))
         self.roll_btn=action("",self.choose_rolls,"film");self.roll_btn.setToolTip("按整卷选择参与统计的胶卷")
         head.addWidget(self.roll_btn);head.addStretch();self.layers={}
+        self.grain=Choice();self.grain.setAccessibleName("时间线横轴粒度")
+        for name,step in (("按月",1),("按季度",3),("按年",12)):self.grain.addItem(name,step)
+        self.grain.setCurrentIndex(self.grain.findData(self.overview_view["timeline_step"]));head.addWidget(self.grain)
+        self.grain.currentIndexChanged.connect(lambda _:self.set_overview(timeline_step=self.grain.currentData()))
         for key,(name,color) in LAYERS.items():
             check=QCheckBox(name);check.setIcon(icon("chart" if key=="average" else "columns",color,15))
-            tip="显示或隐藏"+("评分折线" if key=="average" else "各型号的"+name+"柱")
+            tip="显示或隐藏"+("评分折线" if key=="average" else "每卷的"+name+"柱")
             check.setAccessibleName(tip);check.setToolTip(tip);check.setChecked(key in self.overview_view["layers"])
             self.layers[key]=check;head.addWidget(check);check.clicked.connect(self.change_layers)
         top.addLayout(head)
         self.plot=Timeline();top.addWidget(self.plot,1)
         self.plot.brushed.connect(self.set_range);self.plot.drill.connect(self.drill.emit)
         foot=QHBoxLayout();self.time_note=label("","muted");self.time_note.setWordWrap(True);foot.addWidget(self.time_note,1)
-        foot.addWidget(label("图高","muted"));self.height_input=HeightInput()
-        self.height_input.setRange(TIMELINE_MIN_HEIGHT,TIMELINE_MAX_HEIGHT);self.height_input.setSingleStep(20)
-        self.height_input.setButtonSymbols(QSpinBox.NoButtons)
-        self.height_input.setSuffix(" px");self.height_input.setKeyboardTracking(False);self.height_input.setAccessibleName("时间线绘图区高度")
-        self.height_input.setToolTip("输入像素或拖动下方横条调整高度");foot.addWidget(self.height_input)
-        self.height_auto=action("自动",lambda:self.set_overview(timeline_height=None),tone="quiet")
-        self.height_auto.setToolTip("恢复按时间跨度自动调整图高");foot.addWidget(self.height_auto)
-        self.period=label("全部月份","muted");foot.addWidget(self.period)
-        self.reset=action("清除圈选",lambda:self.set_range(None),"close","quiet");foot.addWidget(self.reset);top.addLayout(foot)
+        top.addLayout(foot)
         self.grip=TimelineGrip(self.plot);top.addWidget(self.grip)
-        self.height_input.valueChanged.connect(lambda h:self.set_overview(timeline_height=h))
         self.grip.preview.connect(self.show_height);self.grip.commit.connect(lambda h:self.set_overview(timeline_height=h))
         self.grip.automatic.connect(lambda:self.set_overview(timeline_height=None))
 
@@ -191,6 +199,7 @@ class Stats(QWidget):
         self.custom=PanelView();self.views.addWidget(self.custom);self.custom.drill.connect(self.drill.emit)
         self.custom.select_rolls.connect(self.choose_rolls);self.custom.switch.chosen.connect(lambda k:self.set_custom(chart=k))
         self.custom.select_metric.connect(lambda k:self.set_custom(metric=k))
+        self.custom.detail.source.hidden_changed.connect(self.set_custom_hidden)
         for obj in (self.floor,self.den):obj.currentIndexChanged.connect(self.refresh_numbers)
         self.hints.toggled.connect(self.change_hints)
         self.panel_select.currentIndexChanged.connect(self.panel_changed);self.load_panels()
@@ -210,8 +219,6 @@ class Stats(QWidget):
 
     def show_height(self,height):
         self.plot.setFixedHeight(height)
-        with QSignalBlocker(self.height_input):self.height_input.setValue(height)
-        self.height_auto.setEnabled(self.overview_view["timeline_height"] is not None)
 
     def apply_height(self):
         automatic=min(440,TIMELINE_MIN_HEIGHT+4*min(40,self.plot.hi-self.plot.lo))
@@ -220,6 +227,7 @@ class Stats(QWidget):
     def refresh_type(self):
         for card in (self.quantity,self.scores):card.refresh_type()
         self.custom.detail.fit_columns();self.custom.chart.fit_periods();self.custom.chart.update()
+        if self.custom.chart.spec["chart"]=="pie":self.custom.chart.updateGeometry()
         self.plot.layout_periods();self.plot.update()
 
     def set_overview(self,**changes):
@@ -231,10 +239,16 @@ class Stats(QWidget):
         else:
             for card in (self.quantity,self.scores):
                 if any(k.startswith(card.prefix) for k in changes):
-                    if card.prefix+"chart" in changes:card.draw(self.overview_view)
+                    if any(card.prefix+k in changes for k in ("chart","hidden")):card.draw(self.overview_view)
                     else:card.populate(self.overview_view,self.rolls,self.visible_photos,self.policy())
                     return
             self.draw_timeline()
+
+    def set_custom_hidden(self,keys):
+        panel=self.saved[self.panel_select.currentData()];view=panel["spec"];chart=self.custom.chart
+        view=dict(view,hidden_groups={**view.get("hidden_groups",{}),chart.spec["dimension"]:keys})
+        self.library.save_panel(panel["id"],panel["name"],view);panel["spec"]=view
+        self.custom.detail.draw_chart(chart,chart.spec,self.custom.rows)
 
     def set_custom(self,**changes):
         panel=self.saved[self.panel_select.currentData()];view=panel["spec"]
@@ -258,7 +272,7 @@ class Stats(QWidget):
 
     def edit_panel(self,existing):
         current=self.saved.get(self.panel_select.currentData()) if existing else None
-        d=PanelEditor(self,self.library,self.rolls,self.photos,self.policy(),current)
+        d=PanelEditor(self,self.library,self.rolls,self.period_photos,self.policy(),current)
         if d.exec()==QDialog.Accepted:self.load_panels(d.panel_id)
         d.deleteLater()
 
@@ -280,35 +294,52 @@ class Stats(QWidget):
         self.rolls=rolls;self.photos=photos;self.refresh_chart()
 
     def change_hints(self):
-        self.span=None;self.refresh_chart()
+        self.refresh_chart()
 
     def refresh_numbers(self):
         if self.panel_select.currentData() in self.saved:self.refresh_chart()
         else:self.refresh_detail()
 
     def refresh_chart(self):
+        self.dates={r["id"]:month_num(m) if (m:=r["month"] or (r["hint"] if self.hints.isChecked() else "")) else None for r in self.rolls}
+        self.period_photos=self.photos if self.span is None else [
+            p for p in self.photos if (n:=self.dates[p["rid"]]) is not None and self.span[0]<=n<=self.span[1]]
+        self.sync_month_inputs()
         panel=self.saved.get(self.panel_select.currentData())
-        if panel:self.custom.populate(panel,self.rolls,self.photos,self.policy());return
+        if panel:self.custom.populate(panel,self.rolls,self.period_photos,self.policy());return
         ids=self.overview_view["roll_ids"];self.roll_btn.setText(scope_text(ids))
-        self.scoped=scoped_photos(self.photos,ids)
-        months,self.dates,self.unknown=calendar_data(self.rolls,self.scoped,self.hints.isChecked())
-        self.has_hints=any(self.dates.get(r["id"]) is not None and not r["month"] for r in self.rolls)
-        self.plot.set_data(months);self.set_range(self.span)
+        self.visible_photos=scoped_photos(self.period_photos,ids)
+        months,undated=calendar_data(self.rolls,self.visible_photos,self.dates);self.unknown=len(undated)
+        self.has_hints=any(r["inferred"] for rolls in months.values() for r in rolls)
+        self.plot.set_data(months,undated);self.draw_timeline();self.refresh_detail()
 
     def draw_timeline(self):
-        v=self.overview_view;self.plot.show_layers(v["layers"],v["monthly_score"],self.span)
+        v=self.overview_view;self.plot.show_layers(v["layers"],v["monthly_score"],self.span,v["timeline_step"])
         self.apply_height()
-        note="横拖放大月份区间，点击图形查看照片；长跨度按时段汇总"
+        note="每格一卷，颜色代表型号；悬停看卷名，点击看片，横拖圈选月份"
         if self.has_hints:note+=("  ·  空心点含推测月份" if "average" in v["layers"] else "  ·  含目录推测月份")
         if self.unknown:note+=f"  ·  {self.unknown} 卷月份未知"
         self.time_note.setText(note)
 
+    def input_range(self):
+        return tuple(w.date().year()*12+w.date().month()-1 for w in (self.start_month,self.end_month))
+
+    def validate_range(self,*_):
+        a,b=self.input_range();self.apply_months.setEnabled(a<=b)
+        text="当前：全部月份" if self.span is None else "当前："+month_text(self.span[0])+" 至 "+month_text(self.span[1])
+        self.period.setText(text if a<=b else "起始月份不能晚于结束月份")
+
+    def sync_month_inputs(self):
+        dates=[n for n in self.dates.values() if n is not None];today=QDate.currentDate()
+        now=today.year()*12+today.month()-1
+        for edit,n in zip((self.start_month,self.end_month),self.span or (min(dates,default=now),max(dates,default=now))):
+            edit.setDate(QDate(n//12,n%12+1,1))
+        self.reset.setVisible(self.span is not None);self.validate_range()
+
     def set_range(self,span):
-        self.span=span;self.draw_timeline();self.reset.setVisible(span is not None)
-        period="全部月份" if not span else month_text(span[0]) if span[0]==span[1] else f"{month_text(span[0])} – {month_text(span[1])}"
-        self.period.setText(period)
-        self.visible_photos=([p for p in self.scoped if (n:=self.dates[p["rid"]]) is not None and span[0]<=n<=span[1]] if span else self.scoped)
-        self.refresh_detail()
+        self.span=span;self.overview_view["month_range"]=list(span) if span is not None else None
+        if self.library:self.library.save_overview_view(self.overview_view)
+        self.refresh_chart()
 
     def refresh_detail(self):
         for card in (self.quantity,self.scores):card.populate(self.overview_view,self.rolls,self.visible_photos,self.policy())

@@ -33,7 +33,7 @@ def vectors(library, photos, model=None):
         batch = missing[offset:offset+8]
         images = []
         for photo in batch:
-            with Image.open(library.thumb(photo["id"])) as im:
+            with Image.open(library.preview_cache.for_pillow(photo)) as im:
                 cut = ImageOps.fit(im.convert("RGB"),(256,256),Image.Resampling.BILINEAR).crop((16,16,240,240))
                 rgb = np.asarray(cut,dtype=np.float32)/255
                 images.append(((rgb-mean)/std).transpose(2,0,1))

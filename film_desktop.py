@@ -1,6 +1,6 @@
 import argparse
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEvent,QTimer
 from PySide6.QtWidgets import QApplication
 from desktop import __version__, appearance
 from desktop.catalog import Catalog, default_root, resource
@@ -9,8 +9,16 @@ from desktop.studio import setup
 from desktop.window import Window
 
 
+class FilmApplication(QApplication):
+    def event(self,event):
+        if event.type()==QEvent.Quit and (window:=getattr(self,"background_window",None)):
+            if not window.prepare_quit():
+                event.ignore();return True
+        return super().event(event)
+
+
 def application():
-    app=QApplication.instance() or QApplication([])
+    app=QApplication.instance() or FilmApplication([])
     setup(app)
     app.setApplicationVersion(__version__)
     return app
@@ -30,7 +38,7 @@ def main():
         session=ort.InferenceSession(str(resource("mobilenetv2-12.onnx")),providers=["CPUExecutionProvider"])
         assert session.run(None,{session.get_inputs()[0].name:np.zeros((1,3,224,224),np.float32)})[0].shape==(1,1000)
         return 0
-    app=application();window=Window(lib)
+    app=application();window=Window(lib);window.enable_background()
     if preview:window.setWindowTitle("胶片手记 · 本地验证片库")
     window.show()
     if args.smoke_test:

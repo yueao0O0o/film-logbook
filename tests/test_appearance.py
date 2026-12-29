@@ -100,13 +100,18 @@ class AppearanceTests(unittest.TestCase):
             image = plot.grab().toImage()
             bar = next(rect for rect,key,*_ in plot.bars if key == "n")
             ratio = image.devicePixelRatio()
-            self.assertEqual(image.pixelColor(round(bar.center().x()*ratio), round((bar.bottom()-5)*ratio)).name(), c.frames)
+            from desktop.timeline import stock_color
+            self.assertEqual(image.pixelColor(round(bar.center().x()*ratio), round((bar.bottom()-5)*ratio)).name(), stock_color(w.rolls[0]["film_model"]))
             glyph = w.stats.layers["n"].icon().pixmap(15, 15).toImage()
             self.assertTrue(glyph.hasAlphaChannel())
             self.assertEqual(glyph.pixelColor(0, 0).alpha(), 0)
             self.assertIn(c.frames, {glyph.pixelColor(x,y).name() for x in range(glyph.width()) for y in range(glyph.height())
                                      if glyph.pixelColor(x,y).alpha() == 255})
             w.open_gallery(1); w.detail(1)
+            for _ in range(100):
+                if not w.loupe.pix.isNull():break
+                QTest.qWait(10)
+            self.assertFalse(w.loupe.pix.isNull())
             photo = w.loupe.grab().toImage()
             self.assertEqual(photo.pixelColor(4,4).name(), c.canvas)
             sample.append(photo.pixelColor(photo.width()//2, photo.height()//2).name())

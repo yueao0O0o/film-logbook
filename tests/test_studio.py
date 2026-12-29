@@ -183,7 +183,8 @@ class StudioTests(unittest.TestCase):
     def test_brush_then_drill_returns_to_same_group_table_and_chart(self):
         w=self.w;s=w.stats;press(w.stats_btn);q=s.quantity;q.dimension.setCurrentIndex(q.dimension.findData("roll"))
         self.assertTrue(q.table.isVisible());press(q.switch.buttons["line"]);QTest.qWait(10)
-        self.assertEqual(q.table.source.rowCount(),3);self.assertEqual(len(s.plot.points),2)
+        self.assertEqual(q.table.source.rowCount(),3)
+        self.assertEqual([("月份未知" in point[1]) for point in s.plot.points],[False,False,True])
         x=round(s.plot.project(month_num("2024-07")));y=s.plot.height()-32
         QTest.mousePress(s.plot,Qt.LeftButton,pos=QPoint(x-12,y));QTest.mouseMove(s.plot,QPoint(x+12,y))
         QTest.mouseRelease(s.plot,Qt.LeftButton,pos=QPoint(x+12,y))

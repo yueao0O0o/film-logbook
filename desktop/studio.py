@@ -2,11 +2,10 @@
 import os
 import subprocess
 import sys
-from collections import OrderedDict
 from functools import lru_cache
 
 from PySide6.QtCore import QAbstractListModel, QEasingCurve, QModelIndex, QPoint, QPointF, QRectF, Qt, QSize, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QIconEngine, QImageReader, QPainter,
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QIconEngine, QPainter,
                            QPainterPath, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QComboBox, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QListView, QListWidget,
@@ -251,32 +250,6 @@ class Pages(QStackedWidget):
         if hasattr(self,"veil"):self.veil.clear()
 
 
-class Pictures:
-    """Only paint visible previews; cap decoded image memory independently of roll size."""
-    def __init__(self,library):
-        self.library=library;self.items=OrderedDict();self.cost=0;self.aspects={}
-
-    def aspect(self,pid):
-        path=self.library.thumb(pid)
-        try:stamp=path.stat().st_mtime_ns
-        except OSError:return 1.
-        cached=self.aspects.get(pid)
-        if cached and cached[0]==stamp:return cached[1]
-        s=QImageReader(str(path)).size();ratio=s.width()/s.height() if s.isValid() and s.height()>0 else 1.
-        self.aspects[pid]=(stamp,ratio);return ratio
-
-    def get(self,pid):
-        path=self.library.thumb(pid)
-        try:key=(pid,path.stat().st_mtime_ns)
-        except OSError:return QPixmap()
-        if key in self.items:
-            self.items.move_to_end(key);return self.items[key]
-        image=QPixmap(str(path));self.items[key]=image;self.cost+=image.width()*image.height()*4
-        while self.cost>70*1024**2 and len(self.items)>1:
-            _,old=self.items.popitem(last=False);self.cost-=old.width()*old.height()*4
-        return image
-
-
 def rounded(p,rect,r,fill,stroke=None,width=1):
     p.setPen(QPen(QColor(stroke),width) if stroke else Qt.NoPen);p.setBrush(QColor(fill))
     p.drawRoundedRect(QRectF(rect),r,r)
@@ -458,7 +431,7 @@ class TilePainter(QStyledItemDelegate):
         rect=(QRectF(opt.rect).adjusted(1,3,-1,-1) if view.kind=="frame" and view.grid_on
               else QRectF(opt.rect).adjusted(4,4,-7,-7))
         p.save();p.setRenderHint(QPainter.Antialiasing)
-        pix=self.pictures.get(data["pid"]) if data["pid"] else QPixmap();kind=view.kind;c=theme()
+        kind=view.kind;c=theme()
         if kind=="roll":
             rounded(p,rect,12,c.brush if chosen else c.panel,c.accent if chosen or focused else c.edge if t>.3 else c.line,2 if chosen else 1)
             portrait=view.grid_on and data["aspect"]<.92 and rect.width()>=310
@@ -485,7 +458,8 @@ class TilePainter(QStyledItemDelegate):
                 image=rect.adjusted(6,6,-6,-96);x=rect.x()+11;room=rect.width()-22;y=image.bottom()+4
                 textline(p,QRectF(x,y,room,17),data["date"],c.muted,11);y+=17
                 textline(p,QRectF(x,y,room,22),data["number"]+"   "+data["name"],c.ink,15,QFont.DemiBold);y+=23
-            rounded(p,image,6,c.preview);picture(p,image,pix,False,6)
+            rounded(p,image,6,c.preview)
+            if data["pid"]:picture(p,image,self.pictures.tile(data["pid"],image,view,index),False,6)
             if not data["pid"]:textline(p,image,"空胶卷",c.muted,13,align=Qt.AlignCenter)
             if view.grid_on:
                 badge=stock_icon(data["film_icon"]);offset=0
@@ -500,7 +474,7 @@ class TilePainter(QStyledItemDelegate):
             if view.grid_on:
                 image=rect.adjusted(3,3,-3,-46)
             else:image=QRectF(rect.left()+4,rect.top()+4,min(120,rect.height()*1.45),rect.height()-8)
-            rounded(p,image,4,"#171b19");picture(p,image,pix,False,4)
+            rounded(p,image,4,"#171b19");picture(p,image,self.pictures.tile(data["pid"],image,view,index),False,4)
             if data["status"]!="资料齐全" or chosen or t>.4:
                 txt=data["status"];p.setFont(font(10,QFont.Medium));bw=min(image.width()-8,p.fontMetrics().horizontalAdvance(txt)+15)
                 badge=QRectF(image.right()-bw-5,image.top()+5,bw,18)

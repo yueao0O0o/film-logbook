@@ -6,9 +6,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
-from PySide6.QtCore import QPoint,Qt,QTimer
+from PySide6.QtCore import QDate,QPoint,Qt,QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication,QLabel
+from PySide6.QtWidgets import QApplication,QLabel,QSpinBox
 from desktop.studio import Choice
 from desktop.stat_controls import ChartSwitch
 from desktop.catalog import Catalog
@@ -107,24 +107,75 @@ class LiveStatsTests(unittest.TestCase):
             db.execute("INSERT INTO roll(id,name,path,month) VALUES(4,'D 5219','4','2024-07')")
             db.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(41,4,'unrated.jpg',0,'[]','[]')")
         w.reload();plot=s.plot;plot.grab()
-        self.assertEqual([(len(g["ids"]),len(g["rolls"])) for g in plot.months[month_num("2024-07")]["stocks"]],[(4,2),(2,1)])
-        self.assertEqual([pt[2] for pt in plot.points],[[11,12],[21]])
-        self.assertEqual([b[1] for b in plot.bars],["n","rolls","n","rolls"])
+        self.assertEqual({r["id"]:len(r["ids"]) for r in plot.months[month_num("2024-07")]},{1:3,2:2,4:1})
+        self.assertEqual({tuple(pt[2]) for pt in plot.points},{(11,12),(21,),(31,)})
+        self.assertEqual([b[1] for b in plot.bars],["n","rolls"]*4)
         self.assertIn("7 张照片 · 4 卷",s.quantity.summary.text())
         s.score_mode.setCurrentIndex(1);plot.grab()
-        self.assertEqual(set(plot.points[0][2]),{11,12,21});self.assertAlmostEqual(plot.months[month_num("2024-07")]["average"],11/3)
+        self.assertEqual(set(plot.points[0][2]),{11,12,21});self.assertIn("3.67",plot.points[0][1])
         self.assertTrue(plot.points[0][3])
-        for key,expected in (("n",["rolls","rolls"]),("average",["rolls","rolls"]),("rolls",[])):
+        for key,expected in (("n",["rolls"]*4),("average",["rolls"]*4),("rolls",[])):
             s.layers[key].click();plot.grab();self.assertEqual([b[1] for b in plot.bars],expected)
-            self.assertEqual(len(plot.points),int(s.layers["average"].isChecked()));self.assertEqual(len(s.visible_photos),7)
+            self.assertEqual(len(plot.points),2*int(s.layers["average"].isChecked()));self.assertEqual(len(s.visible_photos),7)
         self.assertEqual(self.lib.overview_view()["layers"],[])
         s.layers["n"].click();plot.grab();hit=plot.bars[0]
-        QTest.mouseClick(plot,Qt.LeftButton,pos=hit[0].center().toPoint());self.assertEqual(w.drill_ids,{11,12,13,41});w.go_back()
-        s.hints.setChecked(False);plot.grab();self.assertEqual(len(plot.bars),1)
+        QTest.mouseClick(plot,Qt.LeftButton,pos=hit[0].center().toPoint());self.assertEqual(w.drill_ids,set(hit[3]));w.go_back()
+        s.hints.setChecked(False);plot.grab();self.assertEqual(len(plot.bars),4)
+        self.assertEqual({tuple(ids) for _,tip,ids in plot.markers if "月份未知" in tip},{(21,22),(31,)})
         card=s.quantity;card.dimension.setCurrentIndex(card.dimension.findData("month"));card.switch.buttons["line"].click();card.plot.grab()
         self.assertEqual([(r["key"],r["value"]) for r in card.plot.rows],[("2024-07",4),("",3)])
         self.assertEqual(len(card.plot.shapes),2)
         s.set_range((month_num("2024-07"),)*2);self.assertEqual([p["id"] for p in s.visible_photos],[11,12,13,41])
+
+    def test_pie_reflows_the_card_and_keeps_sector_and_legend_drill_targets(self):
+        from math import cos,pi,sin
+        from PySide6.QtCore import QPointF
+        w,s=self.w,self.s
+        with self.lib.db() as db:
+            db.execute("UPDATE photo SET listed=0")
+            for i in range(29):
+                rid=100+i
+                db.execute("INSERT INTO roll(id,name,path,month) VALUES(?,?,?,'2025-01')",(rid,f"Kodak VISION3 500T / 5219 · 除碳 {rid}",str(rid)))
+                db.executemany("INSERT INTO photo(rid,name,rating,hier,flat) VALUES(?,?,4,'[]','[]')",((rid,f"{j}.jpg") for j in range(i%3+1)))
+        w.reload();card=s.quantity;card.dimension.setCurrentIndex(card.dimension.findData("roll"));card.switch.buttons["pie"].click()
+        plot=card.plot;total=sum(r["value"] for r in card.rows);sizes=[]
+        for width in (1960,800,1960):
+            w.resize(width,830);self.app.processEvents();plot.grab()
+            sectors=plot.shapes[::2];legend=plot.shapes[1::2];self.assertEqual(len(legend),29)
+            wheel=sectors[0][0].boundingRect()
+            for path,_ in sectors[1:]:wheel=wheel.united(path.boundingRect())
+            rects=[path.boundingRect() for path,i in legend]
+            for i,rect in enumerate(rects):
+                self.assertTrue(plot.rect().contains(rect.toAlignedRect()));self.assertFalse(rect.intersects(wheel))
+                self.assertFalse(any(rect.intersects(r) for r in rects[:i]));self.assertEqual(plot.which(rect.center()),i)
+            self.assertEqual(card.verticalScrollBar().maximum(),0)
+            if width==1960:
+                self.assertGreater(wheel.width(),300);self.assertLess(plot.height(),29*26)
+                self.assertGreaterEqual(len({r.left() for r in rects}),2)
+            else:self.assertTrue(any(r.top()>wheel.bottom() for r in rects))
+            sizes.append((wheel.width(),plot.height(),card.height()))
+        self.assertEqual(sizes[0],sizes[-1]);self.assertLess(sizes[1][0],sizes[0][0]);self.assertGreater(sizes[1][2],sizes[0][2])
+        angle=pi*plot.rows[0]["value"]/total;point=wheel.center()+QPointF(sin(angle),-cos(angle))*wheel.width()*.40
+        for i,pos in ((0,point),(len(legend)-1,rects[-1].center())):
+            QTest.mouseClick(plot,Qt.LeftButton,pos=pos.toPoint());self.assertEqual(w.drill_ids,set(card.rows[i]["plot_ids"]));w.go_back()
+
+    def test_custom_pie_uses_available_height_and_keeps_last_group_reachable(self):
+        from desktop.panel_chart import GroupChart,chart_scroll
+        from desktop.panels import fresh
+        chart=GroupChart();scroll=chart_scroll(chart);scroll.resize(1600,300);scroll.show()
+        rows=[dict(key=str(i),label=f"胶卷型号 {i} · 长名称",value=i%5,plot_ids=[i]) for i in range(80)]
+        spec=dict(fresh(),chart="pie")
+        try:
+            chart.populate(spec,rows[:5]);self.app.processEvents();chart.grab()
+            self.assertEqual(scroll.verticalScrollBar().maximum(),0)
+            scroll.resize(310,240);chart.populate(spec,rows);self.app.processEvents();chart.grab()
+            bar=scroll.verticalScrollBar();self.assertGreater(bar.maximum(),0);bar.setValue(bar.maximum());self.app.processEvents()
+            last=chart.shapes[-1][0].boundingRect().center().toPoint();self.assertTrue(scroll.viewport().rect().contains(chart.mapTo(scroll.viewport(),last)))
+            emitted=[];chart.drill.connect(lambda title,ids:emitted.append(ids))
+            QTest.mouseClick(chart,Qt.LeftButton,pos=last);self.assertEqual(emitted,[[79]])
+            chart.populate(spec,[dict(r,value=0) for r in rows]);self.app.processEvents();chart.grab()
+            self.assertFalse(chart.shapes);self.assertEqual(bar.maximum(),0)
+        finally:scroll.close();scroll.deleteLater()
 
     def test_legacy_overview_preserves_roll_scope_and_converts_style_only_for_detail(self):
         from desktop.statistics import Stats
@@ -247,22 +298,83 @@ class LiveStatsTests(unittest.TestCase):
                 after=outer.verticalScrollBar().value();self.assertTrue(after>before if angle.y()<0 else after<before)
                 self.assertEqual((t.verticalScrollBar().value(),card.verticalScrollBar().value(),card.horizontalScrollBar().value()),(0,0,x))
 
+    def test_checking_a_group_only_changes_its_chart_across_pages_and_reopen(self):
+        self.add_roll_groups();s=self.s;q=s.quantity;score=s.scores;q.turn_page(1)
+        table=q.table;src=table.source;ix=src.index(0,0);row=src.rows[0];summary=q.summary.text()
+        s.overview_scroll.ensureWidgetVisible(table);self.app.processEvents()
+        cell=table.visualRect(ix);pos=QPoint(cell.left()+10,cell.center().y())
+        self.assertEqual(ix.data(Qt.CheckStateRole),Qt.Checked)
+        QTest.mouseClick(table.viewport(),Qt.LeftButton,pos=pos)
+        self.assertEqual(ix.data(Qt.CheckStateRole),Qt.Unchecked);self.assertEqual(q.page,1)
+        self.assertEqual((len(q.rows),len(q.plot.rows),len(score.plot.rows)),(121,120,121))
+        self.assertNotIn(row["key"],[r["key"] for r in q.plot.rows]);self.assertEqual(q.summary.text(),summary)
+        self.assertEqual(src.photos_at(ix)[1],row["ids"])
+        for kind in ("pie","line"):
+            q.switch.buttons[kind].click();self.assertEqual(len(q.plot.rows),120)
+        q.turn_page(-1);q.turn_page(1);self.assertEqual(src.index(0,0).data(Qt.CheckStateRole),Qt.Unchecked)
+        reopened=type(s)(Catalog(self.lib.root));reopened.set_data(self.w.rolls,self.w.photos)
+        self.assertEqual(len(reopened.quantity.plot.rows),120);reopened.deleteLater()
+        q.dimension.setCurrentIndex(q.dimension.findData("month"));self.assertEqual(len(q.plot.rows),3)
+        for i in range(3):self.assertTrue(src.setData(src.index(i,0),Qt.Unchecked,Qt.CheckStateRole))
+        self.assertFalse(q.plot.rows);self.assertEqual(src.rowCount(),3);self.assertIn("隐藏",q.plot.empty_text)
+        src.setData(src.index(0,0),Qt.Checked,Qt.CheckStateRole);self.assertEqual(len(q.plot.draw_rows),1)
+
+    def test_custom_panel_hides_groups_by_effective_axis_and_panel(self):
+        from desktop.panels import fresh
+        s=self.s
+        first=self.lib.save_panel(None,"A",fresh());second=self.lib.save_panel(None,"B",fresh())
+        s.load_panels(first);panel=s.custom;src=panel.detail.source;all_rows=len(panel.rows)
+        key=src.rows[0]["key"];src.setData(src.index(0,0),Qt.Unchecked,Qt.CheckStateRole)
+        self.assertEqual(len(panel.chart.rows),all_rows-1)
+        panel.switch.buttons["line"].click();self.assertEqual(panel.chart.spec["dimension"],"month")
+        self.assertEqual(src.hidden,set());panel.switch.buttons["bar"].click();self.assertEqual(src.hidden,{key})
+        s.load_panels(second);self.assertEqual(len(panel.chart.rows),all_rows)
+        s.load_panels(first);self.assertEqual(src.hidden,{key});self.assertEqual(panel.totals["n"],6)
+
+    def test_month_picker_brush_and_custom_panels_share_inclusive_range(self):
+        from desktop.panels import fresh
+        w,s=self.w,self.s
+        with self.lib.db() as c:
+            c.execute("UPDATE roll SET month='2024-12' WHERE id=1");c.execute("UPDATE roll SET month='2025-01' WHERE id=2")
+            c.execute("INSERT INTO roll(id,path,name) VALUES(4,'test-4','202502 街拍 800T')")
+            c.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(41,4,'1.jpg',5,'[]','[]')")
+        w.reload();s.start_month.setDate(QDate(2025,2,1));s.end_month.setDate(QDate(2024,12,1))
+        self.assertFalse(s.apply_months.isEnabled());self.assertIsNone(s.span)
+        s.start_month.setDate(QDate(2024,12,1));s.end_month.setDate(QDate(2025,1,1));s.apply_months.click()
+        wanted={11,12,13,21,22}
+        self.assertEqual({p["id"] for p in s.visible_photos},wanted)
+        for card in (s.quantity,s.scores):self.assertEqual({i for r in card.rows for i in r["ids"]},wanted)
+        s.plot.grab();self.assertEqual({i for _,_,ids in s.plot.markers for i in ids},wanted)
+        pid=self.lib.save_panel(None,"按月",dict(fresh(),dimension="month"));s.load_panels(pid)
+        self.assertTrue(s.start_month.isVisible());self.assertEqual(s.custom.totals["n"],5)
+        row=s.custom.rows[-1];s.custom.chart.drill.emit(row["label"],row["plot_ids"]);self.assertEqual(w.drill_ids,{21,22});w.go_back()
+        def check_editor(d):
+            self.assertIn("2 卷 · 5 张",d.message.text());d.reject()
+        self.modal(s.new_btn,PanelEditor,check_editor)
+        s.load_panels();n=month_num("2025-02");s.plot.brushed.emit((n,n))
+        self.assertEqual(s.start_month.date(),QDate(2025,2,1));self.assertEqual(s.end_month.date(),QDate(2025,2,1))
+        s.load_panels(pid);self.assertEqual(s.custom.totals["n"],1);s.hints.setChecked(False);self.assertEqual(s.custom.totals["n"],0)
+        reopened=type(s)(Catalog(self.lib.root));reopened.set_data(w.rolls,w.photos);self.assertEqual(reopened.span,(n,n));reopened.deleteLater()
+        s.reset.click();self.assertEqual(s.custom.totals["n"],7);self.assertIsNone(self.lib.overview_view()["month_range"])
+
     def test_manual_timeline_height_drag_minimum_reset_and_persistence(self):
         from desktop.panels import TIMELINE_MIN_HEIGHT
         from desktop.statistics import Stats
         s=self.s;self.assertGreaterEqual(s.plot.height(),TIMELINE_MIN_HEIGHT)
-        self.assertFalse(s.height_auto.isEnabled());s.height_input.setValue(420);self.app.processEvents()
-        self.assertEqual(s.plot.height(),420);s.set_range((month_num("2024-07"),)*2);self.assertEqual(s.plot.height(),420)
+        self.assertFalse(s.findChildren(QSpinBox));initial=s.plot.height()
         grip=s.grip;s.overview_scroll.ensureWidgetVisible(grip);self.app.processEvents()
         pt=grip.rect().center();start=grip.mapToGlobal(pt);end=start+QPoint(0,70)
         with patch.object(self.lib,"save_overview_view",wraps=self.lib.save_overview_view) as save:
             QTest.mousePress(grip,Qt.LeftButton,pos=pt);QTest.mouseMove(grip,grip.mapFromGlobal(end))
-            self.app.processEvents();self.assertEqual(s.plot.height(),490);save.assert_not_called()
+            self.app.processEvents();self.assertEqual(s.plot.height(),initial+70);save.assert_not_called()
             QTest.mouseRelease(grip,Qt.LeftButton,pos=grip.mapFromGlobal(end));self.app.processEvents();save.assert_called_once()
-        reopened=Stats(Catalog(self.lib.root));self.assertEqual(reopened.plot.height(),490);reopened.deleteLater()
-        s.height_input.setValue(1);self.assertEqual(s.plot.height(),TIMELINE_MIN_HEIGHT)
+        reopened=Stats(Catalog(self.lib.root));self.assertEqual(reopened.plot.height(),initial+70);reopened.deleteLater()
+        s.set_range((month_num("2024-07"),)*2);self.assertEqual(s.plot.height(),initial+70)
+        pt=grip.rect().center();end=grip.mapToGlobal(pt)-QPoint(0,600)
+        QTest.mousePress(grip,Qt.LeftButton,pos=pt);QTest.mouseRelease(grip,Qt.LeftButton,pos=grip.mapFromGlobal(end))
+        self.assertEqual(s.plot.height(),TIMELINE_MIN_HEIGHT)
         QTest.keyClick(grip,Qt.Key_Up);self.assertEqual(s.plot.height(),TIMELINE_MIN_HEIGHT)
-        s.height_auto.click();self.assertIsNone(self.lib.overview_view()["timeline_height"]);self.assertFalse(s.height_auto.isEnabled())
+        QTest.mouseDClick(grip,Qt.LeftButton,pos=grip.rect().center());self.assertIsNone(self.lib.overview_view()["timeline_height"])
         s.set_range(None);self.assertGreater(s.plot.height(),TIMELINE_MIN_HEIGHT)
 
     def test_rule_brackets_change_both_levels_and_preserve_existing_chart_on_edit(self):

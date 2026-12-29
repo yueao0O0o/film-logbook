@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -11,7 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from tools.make_trial import META, folder_clues, preview_bytes, strings
-from .stocks import inherited_model,marked_aliases,resolve
+from .stocks import CINESTILL_800T,inherited_model,marked_aliases,resolve
+from .preview_cache import PreviewDisk
 
 
 def display_rating(p):
@@ -125,6 +127,7 @@ class Catalog:
         self.root = Path(root or default_root()).resolve()
         self.thumbs = self.root / "previews"
         self.thumbs.mkdir(parents=True, exist_ok=True)
+        self.preview_cache=PreviewDisk(self)
         bundled = resource("exiftool.exe" if os.name == "nt" else "exiftool")
         self.exif = exif or (str(bundled) if bundled.is_file() else shutil.which("exiftool"))
         with self.db() as c:
@@ -136,6 +139,7 @@ class Catalog:
               {PHOTO_SCHEMA};
               CREATE TABLE IF NOT EXISTS feature(
                 pid INTEGER PRIMARY KEY, revision TEXT, stamp INTEGER, vector BLOB);
+              CREATE TABLE IF NOT EXISTS preview_proof(pid INTEGER PRIMARY KEY,digest BLOB NOT NULL);
               CREATE TABLE IF NOT EXISTS roll_display(
                 rid INTEGER PRIMARY KEY, cover_pid INTEGER, model_override TEXT DEFAULT '', kind_override TEXT DEFAULT '');
               CREATE TABLE IF NOT EXISTS stat_panel(
@@ -227,9 +231,11 @@ class Catalog:
         paths=list(dict.fromkeys(paths))
         with self.db() as c:
             old={source_path(r,folder):r for r in c.execute("SELECT * FROM photo WHERE rid=?",(rid,))}
+            evicted={r[0] for r in c.execute("SELECT pid FROM preview_proof JOIN photo ON pid=id WHERE rid=?",(rid,))}
         paths=[p for p in paths if restore or p not in old or old[p]["listed"]]
         stamps={p:sig(p) for p in paths}
-        changed=[p for p in paths if p not in old or stamps[p]!=(old[p]["size"],old[p]["stamp"]) or not self.thumb(old[p]["id"]).is_file()]
+        changed=[p for p in paths if p not in old or stamps[p]!=(old[p]["size"],old[p]["stamp"])
+                 or old[p]["id"] not in evicted and not self.thumb(old[p]["id"]).is_file()]
         with tempfile.TemporaryDirectory(dir=self.thumbs,prefix=".import-") as td:
             prepared=[]
             if changed:
@@ -254,8 +260,10 @@ class Catalog:
                     else:
                         pid=c.execute("""INSERT INTO photo(rid,name,source_path,size,stamp,rating,shot,hier,flat)
                             VALUES(?,?,?,?,?,?,?,?,?)""",(rid,path.name,str(path),*stamps[path],*values)).lastrowid
-                    os.replace(preview,self.thumb(pid))
+                    self.preview_cache.install(pid,preview)
+                    c.execute("DELETE FROM preview_proof WHERE pid=?",(pid,))
                 if restore:c.executemany("UPDATE photo SET listed=1 WHERE id=?",((old[p]["id"],) for p in paths if p in old and not old[p]["listed"]))
+        if changed:self.preview_cache.after_import()
         return rid,len(paths),len(changed)
 
     def create_roll(self,name,film_format="135"):
@@ -310,7 +318,10 @@ class Catalog:
                 preview=Path(td)/str(row["id"]);preview.write_bytes(preview_bytes(path))
                 if new_folder:
                     prior=self.thumb(row["id"])
-                    matches=prior.read_bytes()==preview.read_bytes() if prior.is_file() else stamp==(row["size"],row["stamp"])
+                    if prior.is_file():matches=prior.read_bytes()==preview.read_bytes()
+                    else:
+                        digest=row["preview_digest"]
+                        matches=hashlib.sha256(preview.read_bytes()).digest()==digest if digest else stamp==(row["size"],row["stamp"])
                     if not matches:raise ValueError(f"同名文件与原片不一致：{path.name}。请核对目录，或在照片上单独更改关联。")
                 if sig(path)!=stamp:raise ValueError("读取期间原片发生变化")
                 completed.append((row["id"],stamp,values,preview))
@@ -325,6 +336,7 @@ class Catalog:
                             raise ValueError("新路径已有独立编辑记录，请先处理那张照片的草稿或显示名称")
                         c.execute("UPDATE roll_display SET cover_pid=? WHERE rid=? AND cover_pid=?",(pid,rid,other["id"]))
                         c.execute("DELETE FROM feature WHERE pid=?",(other["id"],));c.execute("DELETE FROM photo WHERE id=?",(other["id"],))
+                        c.execute("DELETE FROM preview_proof WHERE pid=?",(other["id"],))
                     c.execute("UPDATE photo SET source_path=?,name=? WHERE id=?",(str(path),path.name,pid))
                     old=source_path(row,previous_folder)
                     if not new_folder and previous_folder and old.parent==Path(previous_folder) and old!=path:
@@ -334,7 +346,9 @@ class Catalog:
                     c.execute("UPDATE photo SET size=?,stamp=?,rating=?,shot=?,hier=?,flat=? WHERE id=?",(*stamp,*values,pid))
                     c.execute("DELETE FROM feature WHERE pid=?",(pid,))
                 if new_folder:c.execute("UPDATE roll SET path=? WHERE id=?",(str(new_folder),rid))
-                for pid,_,_,preview in completed:os.replace(preview,self.thumb(pid))
+                for pid,_,_,preview in completed:
+                    self.preview_cache.install(pid,preview);c.execute("DELETE FROM preview_proof WHERE pid=?",(pid,))
+        self.preview_cache.after_import()
         return len(completed)
 
     def relink(self,pid,path):
@@ -348,7 +362,7 @@ class Catalog:
         with self.db() as c:
             old=c.execute("SELECT path FROM roll WHERE id=?",(rid,)).fetchone()[0]
             if not old:raise ValueError("新建胶卷请在照片上选择「重新定位原片」")
-            rows=c.execute("SELECT * FROM photo WHERE rid=?",(rid,)).fetchall()
+            rows=c.execute("SELECT p.*,proof.digest preview_digest FROM photo p LEFT JOIN preview_proof proof ON p.id=proof.pid WHERE p.rid=?",(rid,)).fetchall()
             if c.execute("SELECT 1 FROM roll WHERE path=? AND id<>?",(str(folder),rid)).fetchone():raise ValueError("该目录已绑定其他胶卷")
         bound=[]
         for row in rows:
@@ -370,6 +384,7 @@ class Catalog:
         for r in rolls:
             r["hint"], r["hint_end"], r["device_hint"] = folder_clues(r["name"])
             r.update(resolve(r["name"],r["model_override"],r["kind_override"],aliases))
+            if r["model_override"] and r["film_model"]==CINESTILL_800T:r["model_override"]=CINESTILL_800T
             r["source_name"]=r["name"];r["name"]=r["display_name"] or r["name"]
             r["folder_missing"]=bool(r["path"] and not Path(r["path"]).is_dir())
         by_roll = {r["id"]:r for r in rolls}

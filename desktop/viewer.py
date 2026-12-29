@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEvent,QRectF, Qt, Signal
+from PySide6.QtCore import QEvent,QRectF,QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGraphicsOpacityEffect,
                                QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget)
@@ -7,7 +7,7 @@ import re
 from .catalog import DETAIL_FIELDS, DETAIL_TAGS, detail_values, display_rating, effective_tags, is_pending, labels, photo_edits
 from .appearance import theme
 from .stocks import BY_NAME, KINDS
-from .studio import Choice, Tween, action, fit, label, picture, stock_icon
+from .studio import Choice, Tween, action, fit, label, picture, stock_icon,textline
 
 
 class Overlay(QWidget):
@@ -233,6 +233,9 @@ class Loupe(Overlay):
     def __init__(self,parent,pictures):
         super().__init__(parent);self.pictures=pictures;self.amount=0.;self.mix=1.;self.seq=[];self.index=0
         self.old=QPixmap();self.pix=QPixmap();self.origin=QRectF();self.info_open=False;self.info_amount=0.;self.sheet_width=0.
+        self.setAttribute(Qt.WA_OpaquePaintEvent);self.image_key=None;self.image_token=0;self.original=False
+        self.image_resize=QTimer(self);self.image_resize.setSingleShot(True);self.image_resize.setInterval(75)
+        self.image_resize.timeout.connect(self.request_image);pictures.detail_ready.connect(self.receive_image)
         self.move_anim=Tween(self,self.set_amount);self.swap_anim=Tween(self,self.set_mix)
         self.info_anim=Tween(self,self.set_info_amount)
         self.setFocusPolicy(Qt.StrongFocus);self.hide()
@@ -265,8 +268,7 @@ class Loupe(Overlay):
         self.show();self.raise_();self.setFocus();self.move_anim.run(0,1,210)
 
     def load(self):
-        p=self.byid[self.seq[self.index]];self.pix=self.pictures.get(p["id"]);self.title.setText(p["name"])
-        self.position.setText(f"{self.index+1:02d}   /   {len(self.seq):02d}")
+        p=self.byid[self.seq[self.index]];self.title.setText(p["name"]);self.request_image();self.update_position()
         rating=display_rating(p)
         self.locate_btn.setVisible(p["offline"])
         self.stars.setText(("★"*rating if rating else "未评分")+("   ·   待写入" if is_pending(p) else "")+("   ·   原片丢失" if p["offline"] else ""))
@@ -288,6 +290,23 @@ class Loupe(Overlay):
         if p["pending_rating"]>=0:detail+=f'\n待写入评分：{p["pending_rating"]} 星'
         self.details.setText(detail);self.place_controls()
 
+    def update_position(self):
+        state="原片" if self.original else "离线预览" if self.byid[self.seq[self.index]]["offline"] else "预览"
+        self.position.setText(f"{self.index+1:02d}   /   {len(self.seq):02d}   ·   {state}")
+
+    def request_image(self):
+        p=self.byid[self.seq[self.index]];dpr=self.devicePixelRatioF()
+        bounds=(max(1,round((self.width()-44)*dpr)),max(1,round((self.height()-138)*dpr)))
+        source=(*self.pictures.identity(p),p["offline"]);key=(source,bounds)
+        if key==self.image_key:return
+        if self.image_key is None or self.image_key[0]!=source:
+            self.pix=self.pictures.get(p["id"]);self.original=False
+        self.image_key=key;self.image_token=self.pictures.request_detail(p,bounds)
+
+    def receive_image(self,token,pix,original):
+        if token!=self.image_token or self.original and not original:return
+        self.pix=pix;self.original=original;self.update_position();self.update()
+
     def place_controls(self):
         if not hasattr(self,"chrome_effects"):return
         self.top.setGeometry(24,13,self.width()-48,42);self.bottom.setGeometry(24,self.height()-60,self.width()-48,42)
@@ -302,7 +321,13 @@ class Loupe(Overlay):
     def set_info_amount(self,t):self.info_amount=t;self.place_controls()
     def reserve_for_sheet(self,width):
         if self.isVisible():self.sheet_width=width;self.place_controls()
-    def resizeEvent(self,e):self.place_controls()
+    def resizeEvent(self,e):
+        self.place_controls()
+        if self.isVisible() and self.image_key:self.image_resize.start()
+
+    def event(self,e):
+        if e.type()==QEvent.DevicePixelRatioChange and self.isVisible() and getattr(self,"image_key",None):self.image_resize.start()
+        return super().event(e)
 
     def toggle_info(self):
         self.info_open=not self.info_open;self.info_btn.setChecked(self.info_open)
@@ -316,7 +341,7 @@ class Loupe(Overlay):
 
     def paintEvent(self,e):
         p=QPainter(self);t=self.amount;canvas=QColor(theme().canvas)
-        fade=QColor(canvas);fade.setAlphaF(t);p.fillRect(self.rect(),fade)
+        p.fillRect(e.rect(),canvas)
         room=QRectF(22,65,max(10,self.width()-44-max(self.sheet_width,265*self.info_amount)),max(10,self.height()-138))
         target=fit(room,self.pix);start=self.origin
         if start.isEmpty():start=QRectF(target.center().x()-12,target.center().y()-12,24,24)
@@ -324,7 +349,11 @@ class Loupe(Overlay):
         p.setOpacity(min(1,.32+t*1.4))
         if self.mix<1 and not self.old.isNull():
             picture(p,room,self.old);p.setOpacity(self.mix);p.fillRect(room,canvas)
-        picture(p,dest,self.pix);p.end()
+        if self.pix.isNull() and self.seq:
+            text="原片丢失，暂无可用预览" if self.byid[self.seq[self.index]]["offline"] else "正在读取照片…"
+            textline(p,room,text,theme().muted,13,align=Qt.AlignCenter)
+        else:picture(p,dest,self.pix)
+        p.end()
 
     def keyPressEvent(self,e):
         key=e.key()
@@ -339,6 +368,7 @@ class Loupe(Overlay):
 
     def leave(self,after=None,immediate=False):
         if not self.isVisible():return
+        self.image_resize.stop();self.pictures.cancel_detail();self.image_key=None;self.image_token=0
         self.origin=QRectF(self.anchor(self.seq[self.index],True))
         def finish():
             self.hide();self.swap_anim.stop();self.old=QPixmap();self.pix=QPixmap()

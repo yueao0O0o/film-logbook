@@ -66,7 +66,7 @@ class StockTests(unittest.TestCase):
             "Kodak Double-X 5222":("5222","202609 车展-家中-机场 柯达5222 尼康翻拍","202409Kodak5222SP3000"),
             "Kodak Ektachrome 100D / 5294":("5294","202610 山景 柯达5294 索尼翻拍","Kodak Ektachrome 100D"),
             "Kodak VISION3 50D / 5203 · 除碳":("202409 夜景 320T除碳卷 哈苏","Ｋｏｄａｋ３２０Ｔ（已去炭层）","5203除碳"),
-            "CineStill 800T":("800t","CineStill800T","cinestill 800 T"),
+            "CineStill 800T":("800t","CineStill800T","cinestill 800 T","cinestill 800t除碳","800T（去炭）","CineStill 800T · 除碳"),
             "CineStill 50D":("conestill50d 哈苏","cine still 50d"),
             "Kodak Portra 400":("Portar400 哈苏x5","Porta 400","柯达炮塔400"),
             "Kodak UltraMax 400":("柯达全能400",),
@@ -108,6 +108,20 @@ class PanelTests(unittest.TestCase):
         total,rows=panels.compute(dict(spec,roll_ids=[2]),self.rolls,self.photos)
         self.assertEqual((total["n"],total["rolls"],{i for row in rows for i in row["ids"]}),(2,1,{3,4}))
         self.assertEqual(panels.compute(dict(spec,roll_ids=[]),self.rolls,self.photos)[0]["n"],0)
+
+    def test_existing_removed_800t_overrides_conditions_and_hidden_groups_follow_one_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib=Catalog(tmp);old="CineStill 800T · 除碳"
+            with lib.db() as c:
+                for i,name in enumerate(("cinestill 800T","cinestill 800t除碳","手选的卷"),1):
+                    c.execute("INSERT INTO roll(id,name,path) VALUES(?,?,?)",(i,name,str(i)))
+                    c.execute("INSERT INTO photo(rid,name,hier,flat) VALUES(?,'1.jpg','[]','[]')",(i,))
+                c.execute("INSERT INTO roll_display(rid,model_override) VALUES(3,?)",(old,))
+                spec=dict(panels.fresh(),groups=[dict(join="all",rules=[rule("model",old)])],hidden_groups={"model":[old]})
+                c.execute("INSERT INTO stat_panel(name,spec) VALUES('旧面板',?)",(json.dumps(spec),))
+            rs,ps=lib.snapshot();v=lib.panels()[0]["spec"];_,rows=panels.compute(v,rs,ps)
+            self.assertEqual([(r["key"],r["m"]["rolls"]) for r in rows],[("CineStill 800T",3)])
+            self.assertEqual({r["film_icon"] for r in rs},{"CineStill 800T"});self.assertEqual(v["hidden_groups"]["model"],["CineStill 800T"])
 
     def test_distinct_models_with_their_own_filters_and_drilldown(self):
         s=dict(panels.fresh(),dimension="model",metric="five")

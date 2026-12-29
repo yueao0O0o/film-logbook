@@ -6,15 +6,17 @@ from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QPoint, 
 from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidgetItem,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget, QFrame, QApplication)
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget, QFrame, QApplication)
 
 from . import appearance
+from .cache_settings import CacheSettings
 from .catalog import DETAIL_FIELDS,FORMAT_PREFIXES,display_rating,effective_tags,is_pending as pending,labels,shooting_cameras
 from .management import LibraryManagement
 from .source_watch import SourceWatch,watch_inputs
 from .roll_picker import RollFolderPicker
 from .statistics import Stats
-from .studio import META, Choice, Pages, PhotoTiles, Pictures, RollCovers, Tiles, Toast, Tween, action, fit, icon, label, reduced, stock_icon
+from .pictures import Pictures,read_image
+from .studio import META, Choice, Pages, PhotoTiles, RollCovers, Tiles, Toast, Tween, action, fit, icon, label, reduced, stock_icon
 from .stocks import BY_NAME,KINDS,compact_model,marked_aliases,resolve
 from .tag_filters import TagFilters,tag_index
 from .viewer import Loupe, TagSheet
@@ -50,7 +52,7 @@ def read_library(lib,aspect):
     for p in photos:by_roll[p["rid"]].append(p)
     covers={r["cover_pid"] or max(by_roll[r["id"]],key=display_rating)["id"] for r in rolls if r["id"] in by_roll}
     byid={p["id"]:p for p in photos}
-    for pid in covers:byid[pid]["preview_aspect"]=aspect(pid)
+    for pid in covers:byid[pid]["preview_aspect"]=aspect(pid,byid[pid])
     written=tag_index(photos)
     return dict(rolls=rolls,photos=photos,byid=byid,rollmap={r["id"]:r for r in rolls},
                 by_roll=by_roll,written_tags=written,watch_inputs=watch_inputs(rolls,photos),
@@ -77,7 +79,7 @@ class Window(QMainWindow,LibraryManagement):
         super().__init__();self.lib=library;self.job=None;self.scope=None;self.scope_title="全部照片";self.drill_ids=None
         self.import_directory=None;self.scan_progress.connect(self.statusBar().showMessage)
         self._rev=0;self._view_rev=0;self._stats_key=None;self._quick=None;self.missing_field=None;self._reset_scroll=False;self._compact=None
-        self.pictures=Pictures(library);self.setWindowTitle("胶片手记 · Film Logbook");self.resize(1240,810)
+        self.pictures=Pictures(library,self);self.setWindowTitle("胶片手记 · Film Logbook");self.resize(1240,810)
         self.host=QWidget();self.host.setObjectName("workspace");self.setCentralWidget(self.host)
         base=QHBoxLayout(self.host);base.setContentsMargins(0,0,0,0);base.setSpacing(0)
         self.rail=QFrame();self.rail.setObjectName("rail");self.rail.setFixedWidth(184);base.addWidget(self.rail)
@@ -112,6 +114,7 @@ class Window(QMainWindow,LibraryManagement):
             sizes.triggered.connect(self.select_text_size)
         menu.addSeparator();motion=menu.addAction("减少动态效果");motion.setCheckable(True);motion.setChecked(reduced())
         motion.toggled.connect(self.toggle_motion)
+        menu.addAction("缩略图缓存…",self.cache_settings)
         self.local_info=label("","railSmall");rail.addWidget(self.local_info)
         self.work=QWidget();base.addWidget(self.work,1);outer=QVBoxLayout(self.work);outer.setContentsMargins(26,17,26,15);outer.setSpacing(9)
         top=QHBoxLayout();outer.addLayout(top);self.back_btn=action("返回",self.go_back,"back","quiet");top.addWidget(self.back_btn)
@@ -218,6 +221,7 @@ class Window(QMainWindow,LibraryManagement):
 
     def apply_library(self,data):
         for key,value in data.items():setattr(self,key,value)
+        self.pictures.bind(self.byid)
         self._rev+=1
         self.source_watch.set_sources(self.watch_inputs)
         self.local_info.setText(f'本地片库  ·  {len(self.rolls)} 卷 / {len(self.photos)} 张')
@@ -242,7 +246,11 @@ class Window(QMainWindow,LibraryManagement):
             for r in rows:
                 offline=r["id"] in missing
                 if r[key]!=offline:r[key]=offline;changed=True
-        if changed:self.refresh_page();self.sync_overlays()
+        if changed:self.pictures.bind(self.byid);self.refresh_page();self.sync_overlays()
+
+    def cache_settings(self):
+        if self.busy_library():return
+        d=CacheSettings(self,self.pictures);d.exec();d.deleteLater()
 
     def sync_overlays(self):
         if self.sheet.isVisible():
@@ -389,7 +397,7 @@ class Window(QMainWindow,LibraryManagement):
             desc=f"{count} 张照片　·　待补资料 {missing}"
             if dirty:desc+=f"　·　待写入 {dirty}"
             item=QListWidgetItem(r["name"]);item.setData(Qt.UserRole,r["id"])
-            ratio=(self.byid[pid].get("preview_aspect") or self.pictures.aspect(pid)) if pid else 1.
+            ratio=(self.byid[pid].get("preview_aspect") or self.pictures.aspect(pid,self.byid[pid])) if pid else 1.
             lost=sum(p["offline"] for p in self.by_roll.get(r["id"],()))
             offline="原目录丢失" if r["folder_missing"] else f"{lost} 张原片丢失" if lost else ""
             date=r["month"] or (r["hint"]+(" – "+r["hint_end"] if r["hint_end"] else "")+" · 目录" if r["hint"] else "月份待补")
@@ -589,7 +597,10 @@ class Window(QMainWindow,LibraryManagement):
         ids=self.ids()
         if len(ids)!=1:return
         p=self.byid[ids[0]]
-        def work():return suggest(p,self.photos,vectors(self.lib,self.photos))
+        def work():
+            options=suggest(p,self.photos,vectors(self.lib,self.photos))
+            for o in options:o["image"]=read_image(self.lib.preview_cache.material(self.byid[o["example_id"]]),(85,65))
+            return options
         def done(options):
             if not options:QMessageBox.information(self,"主题建议","没有足够相似且已标主题的参考照片。");return
             d=QDialog(self);d.setWindowTitle("根据相似照片建议主题");lay=QVBoxLayout(d)
@@ -597,7 +608,7 @@ class Window(QMainWindow,LibraryManagement):
             checks=[]
             for o in options:
                 row=QHBoxLayout();lay.addLayout(row);im=QLabel()
-                im.setPixmap(QPixmap(str(self.lib.thumb(o["example_id"]))).scaled(85,65,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+                im.setPixmap(QPixmap.fromImage(o["image"]))
                 row.addWidget(im);b=QCheckBox(o["tag"]+"　·　参考："+o["example"]);checks.append((b,o["tag"]));row.addWidget(b)
             dialog_buttons(d,lay,"将勾选主题暂存")
             if d.exec()==QDialog.Accepted:
@@ -709,6 +720,35 @@ class Window(QMainWindow,LibraryManagement):
         else:self.on_done(j.result)
         j.deleteLater()
 
+    def enable_background(self):
+        app=QApplication.instance();app.background_window=self;app.setQuitOnLastWindowClosed(False)
+        self.pictures.maintain("limit")
+        self.quitting=False;self.tray=None
+        menu=self.settings_btn.menu();menu.addSeparator();exit_action=menu.addAction("退出胶片手记")
+        exit_action.setShortcut(QKeySequence.Quit);exit_action.triggered.connect(self.quit_app);self.addAction(exit_action)
+        if sys.platform=="win32" and QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray=QSystemTrayIcon(app.windowIcon(),self);self.tray.setToolTip("胶片手记")
+            tray_menu=QMenu(self);tray_menu.addAction("打开胶片手记",self.restore_window);tray_menu.addAction(exit_action)
+            self.tray.setContextMenu(tray_menu)
+            self.tray.activated.connect(lambda why:self.restore_window() if why in (QSystemTrayIcon.Trigger,QSystemTrayIcon.DoubleClick) else None)
+            self.tray.show()
+
+    def restore_window(self):
+        self.setWindowState(self.windowState() & ~Qt.WindowMinimized);self.show();self.raise_();self.activateWindow()
+
+    def prepare_quit(self):
+        if self.job and self.job.isRunning():
+            self.restore_window();self.toast.notify("请等当前任务完成后再退出");return False
+        self.quitting=True;return True
+
+    def quit_app(self):
+        if self.prepare_quit():QApplication.instance().quit()
+
     def closeEvent(self,e):
+        if hasattr(self,"quitting") and not self.quitting:
+            e.ignore()
+            if self.tray and self.tray.isSystemTrayAvailable():self.hide()
+            else:self.showMinimized()
+            return
         if self.job and self.job.isRunning():e.ignore();return
         super().closeEvent(e)
