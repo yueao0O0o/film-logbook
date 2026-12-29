@@ -43,7 +43,7 @@ class GroupChart(QWidget):
         self.draw_rows=self.rows
         if self.spec["dimension"]!="month" or self.spec["chart"] not in ("bar","line"):return
         dated=[(month_num(r["key"]),r) for r in self.rows if r["key"]]
-        step=period_step([n for n,r in dated],self.width()-76)
+        step=period_step([n for n,r in dated],self.width()-76,max(87,self.fontMetrics().horizontalAdvance("2024 下半年")+12))
         if step==1:return
         bins=defaultdict(list)
         for n,r in dated:bins[(n//step)*step].append(r)
@@ -232,23 +232,32 @@ class GroupDetails(QTableView):
         self.setEditTriggers(QAbstractItemView.NoEditTriggers);self.setSelectionBehavior(QAbstractItemView.SelectRows)
         header=self.horizontalHeader();header.setDefaultAlignment(Qt.AlignLeft|Qt.AlignVCenter)
         header.setSectionResizeMode(QHeaderView.Fixed);header.setSectionResizeMode(0,QHeaderView.Stretch)
-        if kind!="panel":self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        if kind!="panel":
+            self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
         self.activated.connect(lambda ix:self.drill.emit(*self.source.photos_at(ix)))
 
-    def populate(self,rows,months=None):
-        self.source.replace(rows,months);header=self.horizontalHeader();other=0
+    def label_width(self,rows):
+        return max(176,min(350,max((self.fontMetrics().horizontalAdvance(r["label"])+44 for r in rows),default=0)))
+
+    def populate(self,rows,months=None,label_width=None):
+        self.source.replace(rows,months);self.fit_columns(label_width)
+
+    def fit_columns(self,label_width=None):
+        self.ensurePolished();header=self.horizontalHeader();header.ensurePolished();other=0
+        self.verticalHeader().setDefaultSectionSize(max(29,self.fontMetrics().height()+12))
         for i,key in enumerate(self.source.keys[1:],1):
-            w=124 if key=="month" else 86 if key=="rate" else 68
+            sample="2025-12 · 目录" if key=="month" else "100.0%" if key=="rate" else self.source.names[key]
+            w=max(124 if key=="month" else 86 if key=="rate" else 68,self.fontMetrics().horizontalAdvance(sample)+22)
             self.setColumnWidth(i,w);other+=w
         if self.source.kind!="panel":
-            names=max((self.fontMetrics().horizontalAdvance(r["label"])+44 for r in rows),default=0)
-            self.content_width=max(176,min(350,names))+other+self.verticalScrollBar().sizeHint().width()+4
-            self.setFixedHeight(header.sizeHint().height()+self.verticalHeader().defaultSectionSize()*max(1,min(len(rows),6))+2*self.frameWidth())
+            first=self.label_width(self.source.rows) if label_width is None else label_width
+            self.content_width=first+other+2*self.frameWidth()
+            body=max(self.verticalHeader().defaultSectionSize(),self.verticalHeader().length())
+            self.setFixedHeight(header.sizeHint().height()+body+2*self.frameWidth())
 
     def wheelEvent(self,event):
-        delta=event.pixelDelta() if not event.pixelDelta().isNull() else event.angleDelta()
-        if self.source.kind!="panel" and (abs(delta.x())>abs(delta.y()) or event.modifiers()&Qt.ShiftModifier):
-            event.ignore();return
+        if self.source.kind!="panel":event.ignore();return
         super().wheelEvent(event)
 
 

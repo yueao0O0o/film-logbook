@@ -1,12 +1,12 @@
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLayout, QMenu, QMessageBox,
-                               QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
+                               QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget, QWidgetAction)
 
 from .panel_chart import GroupChart, GroupDetails, PanelView, chart_scroll
 from .panel_editor import PanelEditor
 from .panels import (DETAIL_DIMENSIONS, DIMENSIONS, METRICS, QUANTITY_CHARTS, SCORE_CHARTS, SCORE_METRICS,
-                     compute, fresh, format_value, options, overview_spec, scoped_photos)
-from .stat_controls import ChartSwitch, RollPicker, UnitSwitch, scope_text
+                     TIMELINE_MAX_HEIGHT,TIMELINE_MIN_HEIGHT,compute, fresh, format_value, options, overview_spec, scoped_photos)
+from .stat_controls import ChartSwitch,PageBar,RollPicker,TimelineGrip,UnitSwitch,scope_text
 from .studio import Choice, action, icon, label
 from .timeline import LAYERS, Timeline, calendar_data, month_text
 
@@ -20,10 +20,12 @@ def chart_card():
 class DetailCard(QScrollArea):
     drill=Signal(str,object)
     changed=Signal(str,str)
+    page_turned=Signal(QWidget)
+    PAGE_SIZE=30
 
     def __init__(self,kind,view):
         super().__init__();self.score=kind=="score";self.prefix="score_" if self.score else "detail_"
-        self.rows=[];self.months=None
+        self.rows=[];self.months=None;self.page=0
         self.setFrameShape(QFrame.NoFrame);self.setWidgetResizable(True);self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
         card,box=chart_card();box.setSizeConstraint(QLayout.SetMinimumSize);self.setWidget(card)
@@ -46,8 +48,11 @@ class DetailCard(QScrollArea):
         head.addStretch();box.addLayout(head)
         self.summary=label("","muted");box.addWidget(self.summary)
         self.plot=GroupChart(category_axis=True);self.plot.drill.connect(self.drill.emit);box.addWidget(self.plot,0,Qt.AlignLeft)
+        self.top_pages=PageBar(name);box.addWidget(self.top_pages)
         self.table=GroupDetails(kind);self.table.drill.connect(self.drill.emit);self.table.setAccessibleName(name+"数据表")
         box.addWidget(self.table,0,Qt.AlignLeft)
+        self.bottom_pages=PageBar(name);box.addWidget(self.bottom_pages)
+        for bar in (self.top_pages,self.bottom_pages):bar.turn.connect(self.turn_page)
         self.dimension.currentIndexChanged.connect(lambda _:self.change("dimension",self.dimension.currentData()))
         self.switch.chosen.connect(lambda k:self.change("chart",k))
 
@@ -73,7 +78,24 @@ class DetailCard(QScrollArea):
         elif dim=="rating" and spec["metric"]=="rolls":note+="  ·  同一卷可计入多个星级"
         self.summary.setText(note)
         self.months=({r["id"]:(r["month"] or (r["hint"]+" · 目录" if policy[2] and r["hint"] else "")) for r in rolls} if dim=="roll" else None)
-        self.table.populate(self.rows,self.months);self.fit_table();self.draw(view)
+        self.page=0;self.group_width=self.table.label_width(self.rows);self.fill_page();self.draw(view)
+
+    @property
+    def page_count(self):return (len(self.rows)+self.PAGE_SIZE-1)//self.PAGE_SIZE
+
+    def fill_page(self):
+        start=self.page*self.PAGE_SIZE
+        self.table.populate(self.rows[start:start+self.PAGE_SIZE],self.months,self.group_width)
+        for bar in (self.top_pages,self.bottom_pages):bar.show_page(self.page,self.page_count,len(self.rows),self.PAGE_SIZE)
+
+    def turn_page(self,delta):
+        page=self.page+delta
+        if not 0<=page<self.page_count:return
+        self.page=page;self.fill_page();self.fit_table();self.fit_height();self.page_turned.emit(self.top_pages)
+
+    def refresh_type(self):
+        self.group_width=self.table.label_width(self.rows);self.table.fit_columns(self.group_width)
+        self.fit_table();self.plot.fit_periods();self.plot.update();self.fit_height()
 
     def draw(self,view):
         spec=self.spec(view);self.switch.show_spec(spec);self.plot.populate(spec,self.rows)
@@ -90,6 +112,15 @@ class DetailCard(QScrollArea):
 
     def resizeEvent(self,event):
         super().resizeEvent(event);self.fit_table()
+
+    def wheelEvent(self,event):
+        delta=event.pixelDelta() if not event.pixelDelta().isNull() else event.angleDelta()
+        if abs(delta.y())>=abs(delta.x()) and not event.modifiers()&Qt.ShiftModifier:event.ignore();return
+        super().wheelEvent(event)
+
+
+class HeightInput(QSpinBox):
+    def wheelEvent(self,event):event.ignore()
 
 
 class Stats(QWidget):
@@ -123,7 +154,7 @@ class Stats(QWidget):
         overview=QWidget();self.overview_scroll.setWidget(overview)
         layout=QVBoxLayout(overview);layout.setContentsMargins(0,0,0,0);layout.setSpacing(10)
 
-        card,top=chart_card();self.timeline_card=card;layout.addWidget(card)
+        card,top=chart_card();card.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed);layout.addWidget(card)
         head=QHBoxLayout();head.addWidget(label("拍摄时间线","sectionTitle"))
         self.roll_btn=action("",self.choose_rolls,"film");self.roll_btn.setToolTip("按整卷选择参与统计的胶卷")
         head.addWidget(self.roll_btn);head.addStretch();self.layers={}
@@ -136,12 +167,24 @@ class Stats(QWidget):
         self.plot=Timeline();top.addWidget(self.plot,1)
         self.plot.brushed.connect(self.set_range);self.plot.drill.connect(self.drill.emit)
         foot=QHBoxLayout();self.time_note=label("","muted");self.time_note.setWordWrap(True);foot.addWidget(self.time_note,1)
+        foot.addWidget(label("图高","muted"));self.height_input=HeightInput()
+        self.height_input.setRange(TIMELINE_MIN_HEIGHT,TIMELINE_MAX_HEIGHT);self.height_input.setSingleStep(20)
+        self.height_input.setButtonSymbols(QSpinBox.NoButtons)
+        self.height_input.setSuffix(" px");self.height_input.setKeyboardTracking(False);self.height_input.setAccessibleName("时间线绘图区高度")
+        self.height_input.setToolTip("输入像素或拖动下方横条调整高度");foot.addWidget(self.height_input)
+        self.height_auto=action("自动",lambda:self.set_overview(timeline_height=None),tone="quiet")
+        self.height_auto.setToolTip("恢复按时间跨度自动调整图高");foot.addWidget(self.height_auto)
         self.period=label("全部月份","muted");foot.addWidget(self.period)
         self.reset=action("清除圈选",lambda:self.set_range(None),"close","quiet");foot.addWidget(self.reset);top.addLayout(foot)
+        self.grip=TimelineGrip(self.plot);top.addWidget(self.grip)
+        self.height_input.valueChanged.connect(lambda h:self.set_overview(timeline_height=h))
+        self.grip.preview.connect(self.show_height);self.grip.commit.connect(lambda h:self.set_overview(timeline_height=h))
+        self.grip.automatic.connect(lambda:self.set_overview(timeline_height=None))
 
         self.quantity=DetailCard("quantity",self.overview_view);self.scores=DetailCard("score",self.overview_view)
         for detail in (self.quantity,self.scores):
             layout.addWidget(detail);detail.drill.connect(self.drill.emit);detail.changed.connect(lambda k,v:self.set_overview(**{k:v}))
+            detail.page_turned.connect(self.show_page_header)
         layout.addStretch()
         self.score_mode.currentIndexChanged.connect(lambda i:self.set_overview(monthly_score=bool(i)))
 
@@ -161,11 +204,30 @@ class Stats(QWidget):
     def change_layers(self):
         self.set_overview(layers=[k for k,b in self.layers.items() if b.isChecked()])
 
+    def show_page_header(self,header):
+        self.overview_scroll.widget().layout().activate()
+        self.overview_scroll.ensureWidgetVisible(header,0,8)
+
+    def show_height(self,height):
+        self.plot.setFixedHeight(height)
+        with QSignalBlocker(self.height_input):self.height_input.setValue(height)
+        self.height_auto.setEnabled(self.overview_view["timeline_height"] is not None)
+
+    def apply_height(self):
+        automatic=min(440,TIMELINE_MIN_HEIGHT+4*min(40,self.plot.hi-self.plot.lo))
+        self.show_height(self.overview_view["timeline_height"] or automatic)
+
+    def refresh_type(self):
+        for card in (self.quantity,self.scores):card.refresh_type()
+        self.custom.detail.fit_columns();self.custom.chart.fit_periods();self.custom.chart.update()
+        self.plot.layout_periods();self.plot.update()
+
     def set_overview(self,**changes):
         if all(self.overview_view[k]==v for k,v in changes.items()):return
         self.overview_view.update(changes)
         if self.library:self.library.save_overview_view(self.overview_view)
-        if "roll_ids" in changes:self.refresh_chart()
+        if "timeline_height" in changes:self.apply_height()
+        elif "roll_ids" in changes:self.refresh_chart()
         else:
             for card in (self.quantity,self.scores):
                 if any(k.startswith(card.prefix) for k in changes):
@@ -235,7 +297,7 @@ class Stats(QWidget):
 
     def draw_timeline(self):
         v=self.overview_view;self.plot.show_layers(v["layers"],v["monthly_score"],self.span)
-        self.timeline_card.setFixedHeight(min(355,244+4*min(28,self.plot.hi-self.plot.lo+1)))
+        self.apply_height()
         note="横拖放大月份区间，点击图形查看照片；长跨度按时段汇总"
         if self.has_hints:note+=("  ·  空心点含推测月份" if "average" in v["layers"] else "  ·  含目录推测月份")
         if self.unknown:note+=f"  ·  {self.unknown} 卷月份未知"

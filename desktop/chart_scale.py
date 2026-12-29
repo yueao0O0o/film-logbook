@@ -28,9 +28,9 @@ def month_num(value):
 def month_text(n):return f"{n//12:04d}-{n%12+1:02d}"
 
 
-def period_step(months,width):
+def period_step(months,width,label_width=87):
     if not months:return 1
-    slots=max(2,int(width)//87)
+    slots=max(2,int(width)//label_width)
     for step in (1,3,6,12,24,60,120,240,600,1200):
         if len({n//step for n in months})<=slots:return step
     return max(months)-min(months)+1

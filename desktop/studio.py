@@ -20,9 +20,7 @@ META=int(Qt.UserRole)+1
 
 def setup(app):
     app.setApplicationName("Film Logbook");app.setStyle("Fusion")
-    families=set(QFontDatabase.families())
-    family=next((f for f in ("PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC","Helvetica Neue","Arial") if f in families),app.font().family())
-    ui=QFont(family);ui.setPixelSize(13);app.setFont(ui)
+    appearance.configure_text(app)
     settings=appearance.preferences()
     appearance.apply_theme(app,settings.value("appearance","light"))
     if settings.contains("reduceMotion"):
@@ -53,9 +51,13 @@ def label(text="",name=None):
     return w
 
 
-@lru_cache(maxsize=24)
-def font(px,weight=QFont.Normal,mono=False):
-    f=(QFont("Menlo") if sys.platform=="darwin" else QFontDatabase.systemFont(QFontDatabase.FixedFont)) if mono else QFont(QApplication.font())
+def font(px,weight=QFont.Normal,mono=False,scaled=True):
+    return _font(appearance.text_px(px) if scaled else px,weight,mono,QApplication.font().family())
+
+
+@lru_cache(maxsize=64)
+def _font(px,weight,mono,family):
+    f=(QFont("Menlo") if sys.platform=="darwin" else QFontDatabase.systemFont(QFontDatabase.FixedFont)) if mono else QFont(family)
     f.setPixelSize(px);f.setWeight(weight);return f
 
 
@@ -296,10 +298,13 @@ def picture(p,rect,pix,cover=False,radius=0,zoom=1):
     p.setRenderHint(QPainter.SmoothPixmapTransform);p.drawPixmap(dest,pix,QRectF(pix.rect()));p.restore()
 
 
-def textline(p,rect,text,color,px,weight=QFont.Normal,align=Qt.AlignLeft|Qt.AlignVCenter,mono=False):
-    p.setFont(font(px,weight,mono));p.setPen(QColor(color))
-    text=p.fontMetrics().elidedText(str(text),Qt.ElideRight,max(1,int(rect.width())))
-    p.drawText(QRectF(rect),align,text)
+def textline(p,rect,text,color,px,weight=QFont.Normal,align=Qt.AlignLeft|Qt.AlignVCenter,mono=False,scaled=True):
+    p.setFont(font(px,weight,mono,scaled));p.setPen(QColor(color));fm=p.fontMetrics()
+    text=fm.elidedText(str(text),Qt.ElideRight,max(1,int(rect.width())))
+    area=QRectF(rect)
+    if scaled and appearance.text_px(px)>px and area.height()<fm.height():
+        extra=(fm.height()-area.height())/2;area.adjust(0,-extra,0,extra)
+    p.drawText(area,align,text)
 
 
 @lru_cache(maxsize=80)
@@ -311,10 +316,10 @@ def stock_icon(model):
     rounded(p,QRectF(6,18,73,44),6,s.color)
     rounded(p,QRectF(77,24,16,41),2,"#6e4d36")
     for y in (27,39,51):rounded(p,QRectF(84,y,6,5),1,"#e2cfaa")
-    textline(p,QRectF(8,18,69,29 if treated else 39),s.badge,"#ffffff",19 if len(s.badge)>4 else 23,QFont.Bold,Qt.AlignCenter)
+    textline(p,QRectF(8,18,69,29 if treated else 39),s.badge,"#ffffff",19 if len(s.badge)>4 else 23,QFont.Bold,Qt.AlignCenter,scaled=False)
     if treated:
         strip=QRectF(7,47,70,15);rounded(p,strip,2,"#f7e1b6")
-        textline(p,strip,"除碳","#473a26",12,QFont.Bold,Qt.AlignCenter)
+        textline(p,strip,"除碳","#473a26",12,QFont.Bold,Qt.AlignCenter,scaled=False)
     p.end();return QIcon(pix)
 
 

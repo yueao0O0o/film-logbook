@@ -1,10 +1,74 @@
 from PySide6.QtCore import QEvent,QRectF,Qt,Signal
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QDialog,QDialogButtonBox,QHBoxLayout,QLineEdit,
                                QListWidget,QListWidgetItem,QStyle,QStyledItemDelegate,QStyleOptionViewItem,QVBoxLayout,QWidget)
 
 from . import panels
 from .appearance import theme
 from .studio import action,icon,label,rounded,stock_icon
+
+
+class TimelineGrip(QWidget):
+    preview=Signal(int)
+    commit=Signal(int)
+    automatic=Signal()
+
+    def __init__(self,plot):
+        super().__init__();self.plot=plot;self.start=None
+        self.setFixedHeight(16);self.setCursor(Qt.SizeVerCursor);self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("调整拍摄时间线高度")
+        self.setToolTip("上下拖动调整图高；双击恢复自动。也可用方向键调整，Home 恢复自动。")
+
+    def paintEvent(self,event):
+        p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
+        c=theme();rounded(p,QRectF(self.width()/2-24,self.height()/2-2,48,4),2,c.accent if self.underMouse() or self.hasFocus() else c.edge);p.end()
+
+    def mousePressEvent(self,e):
+        if e.button()==Qt.LeftButton:self.start=(e.globalPosition().y(),self.plot.height());e.accept()
+
+    def target(self,e):
+        y,height=self.start
+        return max(panels.TIMELINE_MIN_HEIGHT,min(panels.TIMELINE_MAX_HEIGHT,height+round(e.globalPosition().y()-y)))
+
+    def mouseMoveEvent(self,e):
+        if self.start is not None:self.preview.emit(self.target(e));e.accept()
+
+    def mouseReleaseEvent(self,e):
+        if self.start is not None and e.button()==Qt.LeftButton:
+            _,initial=self.start;value=self.target(e);self.start=None;self.preview.emit(value)
+            if value!=initial:self.commit.emit(value)
+            e.accept()
+
+    def mouseDoubleClickEvent(self,e):
+        if e.button()==Qt.LeftButton:self.start=None;self.automatic.emit();e.accept()
+
+    def keyPressEvent(self,e):
+        if e.key() in (Qt.Key_Up,Qt.Key_Down):
+            delta=20 if e.key()==Qt.Key_Down else -20
+            self.commit.emit(max(panels.TIMELINE_MIN_HEIGHT,min(panels.TIMELINE_MAX_HEIGHT,self.plot.height()+delta)))
+        elif e.key()==Qt.Key_Home:self.automatic.emit()
+        else:super().keyPressEvent(e)
+
+
+class PageBar(QWidget):
+    turn=Signal(int)
+
+    def __init__(self,name):
+        super().__init__();row=QHBoxLayout(self);row.setContentsMargins(0,2,0,2);row.setSpacing(7)
+        self.range_label=label("","muted");row.addWidget(self.range_label);row.addSpacing(7)
+        self.previous=action("上一页",lambda:self.turn.emit(-1),"left","quiet");row.addWidget(self.previous)
+        self.number=label("","muted");row.addWidget(self.number)
+        self.next=action("下一页",lambda:self.turn.emit(1),"chevron","quiet");row.addWidget(self.next);row.addStretch()
+        self.previous.setAccessibleName(name+"上一页");self.next.setAccessibleName(name+"下一页")
+
+    def show_page(self,page,pages,total,size):
+        self.setVisible(pages>1)
+        if pages<=1:return
+        first=page*size+1;last=min((page+1)*size,total)
+        span=str(first) if first==last else f"{first}–{last}"
+        self.range_label.setText(f"第 {span} 组，共 {total} 组")
+        self.number.setText(f"{page+1} / {pages}")
+        self.previous.setEnabled(page>0);self.next.setEnabled(page+1<pages)
 
 
 def scope_text(roll_ids):

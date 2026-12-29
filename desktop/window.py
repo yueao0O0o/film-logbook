@@ -104,6 +104,12 @@ class Window(QMainWindow,LibraryManagement):
             item=menu.addAction(name);item.setData(mode);item.setCheckable(True);modes.addAction(item)
             item.setChecked(appearance.theme().mode==mode)
         modes.triggered.connect(self.select_appearance)
+        if appearance.windows_ui():
+            text_menu=menu.addMenu("界面字号");sizes=QActionGroup(text_menu)
+            for key,(name,_) in appearance.WINDOWS_TEXT.items():
+                item=text_menu.addAction(name);item.setData(key);item.setCheckable(True);sizes.addAction(item)
+                item.setChecked(appearance.windows_text_mode()==key)
+            sizes.triggered.connect(self.select_text_size)
         menu.addSeparator();motion=menu.addAction("减少动态效果");motion.setCheckable(True);motion.setChecked(reduced())
         motion.toggled.connect(self.toggle_motion)
         self.local_info=label("","railSmall");rail.addWidget(self.local_info)
@@ -251,7 +257,6 @@ class Window(QMainWindow,LibraryManagement):
 
     def layout_rail(self):
         compact=self.width()<950;self._compact=compact
-        self.rail.setFixedWidth(68 if compact else 176)
         self.brand_text.setVisible(not compact);self.local_info.setVisible(not compact)
         for w in self.captions:w.setVisible(not compact)
         for b,name in self.navs:
@@ -259,6 +264,9 @@ class Window(QMainWindow,LibraryManagement):
             if b is self.dirty_btn:suffix="   "+str(self.counts["dirty"])
             if b is self.missing_btn:suffix="   "+str(self.counts["missing"])
             b.setText("" if compact else name+suffix);b.setToolTip(name+suffix)
+        layout=self.rail.layout();layout.invalidate()
+        width=max(176,layout.sizeHint().width()) if appearance.windows_ui() and not compact else 176
+        self.rail.setFixedWidth(68 if compact else width)
 
     def eventFilter(self,obj,event):
         if event.type()==QEvent.Resize:
@@ -275,6 +283,13 @@ class Window(QMainWindow,LibraryManagement):
         self.pages.veil.clear()
         appearance.apply_theme(QApplication.instance(),mode)
         appearance.preferences().setValue("appearance",mode)
+
+    def select_text_size(self,item):
+        mode=item.data()
+        if mode==appearance.windows_text_mode():return
+        appearance.preferences().setValue("windowsTextSize",mode)
+        app=QApplication.instance();appearance.configure_text(app);appearance.apply_theme(app,appearance.theme().mode)
+        self.pages.veil.clear();self.layout_rail();self.stats.refresh_type()
 
     def toggle_motion(self,enabled):
         QApplication.instance().setProperty("reduceMotion",enabled)

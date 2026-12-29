@@ -7,8 +7,9 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PIL import Image
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QFontDatabase,QPalette
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QMenu
 
 from desktop import appearance
 from desktop.catalog import Catalog
@@ -118,6 +119,29 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(sample[0], sample[1])
         with Image.open(self.lib.thumb(1)) as original:
             self.assertEqual(sample[0], "#%02x%02x%02x" % original.getpixel((60,45)))
+
+    def test_windows_size_choice_updates_widgets_and_chart_text_and_survives_restart(self):
+        from desktop.studio import font
+        try:
+            with patch.object(appearance,"windows_ui",return_value=True):
+                self.w.close();self.w.deleteLater();self.open_window();self.w.show_stats()
+                def sizes():
+                    menu=next(m for m in self.w.settings_btn.menu().findChildren(QMenu) if m.title()=="界面字号")
+                    return {a.data():a for a in menu.actions()}
+                self.assertTrue(sizes()["normal"].isChecked());self.assertEqual(self.app.font().pixelSize(),16)
+                if "Microsoft YaHei UI" in QFontDatabase.families():self.assertEqual(self.app.font().family(),"Microsoft YaHei UI")
+                q=self.w.stats.quantity;self.assertEqual((q.table.font().pixelSize(),q.summary.font().pixelSize(),font(10).pixelSize()),(16,15,13))
+                sizes()["large"].trigger();self.app.processEvents();self.assertEqual((q.table.font().pixelSize(),font(10).pixelSize()),(18,15))
+                self.assertGreaterEqual(q.table.rowHeight(0),q.table.fontMetrics().height()+10)
+                self.w.counts["missing"]=2179;self.w.local_info.setText("本地片库  ·  121 卷 / 4328 张")
+                self.w.layout_rail();self.app.processEvents()
+                self.assertGreaterEqual(self.w.local_info.width(),self.w.local_info.fontMetrics().horizontalAdvance(self.w.local_info.text()))
+                self.assertGreaterEqual(self.w.missing_btn.width(),self.w.missing_btn.sizeHint().width())
+                self.choose("夜间模式");self.assertEqual(q.table.font().pixelSize(),18)
+                self.w.close();self.w.deleteLater();self.open_window();self.assertTrue(sizes()["large"].isChecked())
+                sizes()["compact"].trigger();self.assertEqual(font(11).pixelSize(),12)
+        finally:
+            appearance.configure_text(self.app);appearance.apply_theme(self.app,"light")
 
 
 if __name__ == "__main__":

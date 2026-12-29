@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PySide6.QtCore import QPoint,Qt,QTimer
@@ -193,6 +194,76 @@ class LiveStatsTests(unittest.TestCase):
         self.assertEqual(card.table.horizontalScrollBar().maximum(),0)
         self.assertLessEqual(card.table.columnViewportPosition(card.table.source.columnCount()-1)+card.table.columnWidth(card.table.source.columnCount()-1),
                              card.table.viewport().width()+1)
+
+    def add_roll_groups(self):
+        with self.lib.db() as c:
+            c.execute("UPDATE photo SET listed=0")
+            for i in range(121):
+                rid=1000+i;month="2025-01" if i<30 else "2025-02" if i<61 else "2025-03"
+                c.execute("INSERT INTO roll(id,path,name,month) VALUES(?,?,?,?)",(rid,str(rid),f"胶卷 {i+1:03}",month))
+                c.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(?,?,?,5,'[]','[]')",(rid,rid,"01.jpg"))
+        self.w.reload()
+        for card in (self.s.quantity,self.s.scores):card.dimension.setCurrentIndex(card.dimension.findData("roll"))
+        self.app.processEvents()
+
+    def test_independent_pages_use_all_groups_for_chart_and_drill_into_correct_last_row(self):
+        self.add_roll_groups();w,s=self.w,self.s;q,score=s.quantity,s.scores
+        rows=q.plot.rows
+        for card in (q,score):
+            self.assertEqual((len(card.plot.rows),card.table.source.rowCount(),card.page_count),(121,30,5))
+            self.assertTrue(card.top_pages.isVisible());self.assertFalse(card.top_pages.previous.isEnabled())
+        q.top_pages.next.click()
+        self.assertEqual((q.page,score.page),(1,0));self.assertEqual(q.table.source.rows,rows[30:60])
+        q.switch.buttons["line"].click();self.assertIs(q.plot.rows,rows);self.assertEqual(q.page,1)
+        for _ in range(4):score.bottom_pages.next.click()
+        self.assertEqual((score.page,score.table.source.rowCount()),(4,1));self.assertFalse(score.top_pages.next.isEnabled())
+        self.assertIn("第 121 组",score.top_pages.range_label.text())
+        table=score.table;ix=table.source.index(0,table.source.keys.index(5))
+        expected=score.rows[-1]["scores"][5];self.assertTrue(expected)
+        s.overview_scroll.ensureWidgetVisible(table);self.app.processEvents()
+        QTest.mouseClick(table.viewport(),Qt.LeftButton,pos=table.visualRect(ix).center())
+        QTest.mouseDClick(table.viewport(),Qt.LeftButton,pos=table.visualRect(ix).center())
+        self.assertIs(w.pages.currentWidget(),w.gallery);self.assertEqual(w.drill_ids,set(expected))
+        w.go_back();self.assertEqual((q.page,score.page),(1,4));self.assertEqual(table.currentIndex().row(),0)
+        for month,count,pages in (("2025-01",30,1),("2025-02",31,2),("2024-12",0,0)):
+            s.set_range((month_num(month),)*2)
+            for card in (q,score):
+                self.assertEqual((card.page,card.page_count,card.table.source.rowCount()),(0,pages,min(30,count)))
+                self.assertEqual(card.bottom_pages.isVisible(),count>30)
+
+    def test_wheel_over_thirty_visible_rows_scrolls_only_the_overview(self):
+        self.add_roll_groups();s=self.s;w=self.w;w.resize(780,660);self.app.processEvents()
+        for card in (s.quantity,s.scores):
+            t=card.table;outer=s.overview_scroll;index=t.source.index(12,0)
+            pos=t.visualRect(index).topLeft()+QPoint(25,6)
+            content=t.viewport().mapTo(outer.widget(),pos);outer.ensureVisible(content.x(),content.y(),12,45)
+            self.app.processEvents();point=t.viewport().mapTo(w,pos)
+            self.assertTrue(outer.viewport().rect().contains(t.viewport().mapTo(outer.viewport(),pos)))
+            self.assertEqual((t.verticalScrollBar().maximum(),card.verticalScrollBar().maximum()),(0,0))
+            self.assertLessEqual(t.rowViewportPosition(29)+t.rowHeight(29),t.viewport().height())
+            for angle,pixel in ((QPoint(0,-120),QPoint()),(QPoint(0,120),QPoint(0,32))):
+                before=outer.verticalScrollBar().value();x=card.horizontalScrollBar().value()
+                QTest.wheelEvent(w.windowHandle(),point,angle,pixel);self.app.processEvents()
+                after=outer.verticalScrollBar().value();self.assertTrue(after>before if angle.y()<0 else after<before)
+                self.assertEqual((t.verticalScrollBar().value(),card.verticalScrollBar().value(),card.horizontalScrollBar().value()),(0,0,x))
+
+    def test_manual_timeline_height_drag_minimum_reset_and_persistence(self):
+        from desktop.panels import TIMELINE_MIN_HEIGHT
+        from desktop.statistics import Stats
+        s=self.s;self.assertGreaterEqual(s.plot.height(),TIMELINE_MIN_HEIGHT)
+        self.assertFalse(s.height_auto.isEnabled());s.height_input.setValue(420);self.app.processEvents()
+        self.assertEqual(s.plot.height(),420);s.set_range((month_num("2024-07"),)*2);self.assertEqual(s.plot.height(),420)
+        grip=s.grip;s.overview_scroll.ensureWidgetVisible(grip);self.app.processEvents()
+        pt=grip.rect().center();start=grip.mapToGlobal(pt);end=start+QPoint(0,70)
+        with patch.object(self.lib,"save_overview_view",wraps=self.lib.save_overview_view) as save:
+            QTest.mousePress(grip,Qt.LeftButton,pos=pt);QTest.mouseMove(grip,grip.mapFromGlobal(end))
+            self.app.processEvents();self.assertEqual(s.plot.height(),490);save.assert_not_called()
+            QTest.mouseRelease(grip,Qt.LeftButton,pos=grip.mapFromGlobal(end));self.app.processEvents();save.assert_called_once()
+        reopened=Stats(Catalog(self.lib.root));self.assertEqual(reopened.plot.height(),490);reopened.deleteLater()
+        s.height_input.setValue(1);self.assertEqual(s.plot.height(),TIMELINE_MIN_HEIGHT)
+        QTest.keyClick(grip,Qt.Key_Up);self.assertEqual(s.plot.height(),TIMELINE_MIN_HEIGHT)
+        s.height_auto.click();self.assertIsNone(self.lib.overview_view()["timeline_height"]);self.assertFalse(s.height_auto.isEnabled())
+        s.set_range(None);self.assertGreater(s.plot.height(),TIMELINE_MIN_HEIGHT)
 
     def test_rule_brackets_change_both_levels_and_preserve_existing_chart_on_edit(self):
         w,s=self.w,self.s

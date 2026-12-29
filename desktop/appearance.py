@@ -1,9 +1,10 @@
 """One set of colors for native widgets, style sheets, and painted photo and chart views."""
 from dataclasses import dataclass
 from string import Template
+import sys
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,8 @@ NIGHT = Theme(mode="dark", paper="#191d1b", panel="#242a26", alternate="#2a312c"
     frames="#8ec6b5", rolls="#9cbde0",
     series=("#e6a07a","#94b99b","#8db6d0","#ddbd7b","#bca2c0","#89bfb1","#cba995","#b5c08a"))
 _current = DAY
+WINDOWS_TEXT={"compact":("紧凑",14),"normal":("舒适（默认）",16),"large":("大字",18)}
+_body_px=13
 
 
 def theme():
@@ -52,6 +55,31 @@ def theme():
 
 def preferences():
     return QSettings("FilmLogbook", "Studio")
+
+
+def windows_ui():return sys.platform=="win32"
+
+
+def windows_text_mode():
+    mode=preferences().value("windowsTextSize","normal")
+    return mode if mode in WINDOWS_TEXT else "normal"
+
+
+def text_px(design_px):
+    # These are logical pixels: Qt applies the current monitor's DPI exactly once.
+    return design_px+_body_px-13
+
+
+def configure_text(app):
+    global _body_px
+    families=set(QFontDatabase.families())
+    if windows_ui():
+        preferred=("Microsoft YaHei UI","微软雅黑 UI","Microsoft YaHei","微软雅黑","DengXian","等线","Noto Sans CJK SC","Segoe UI")
+        _body_px=WINDOWS_TEXT[windows_text_mode()][1]
+    else:
+        preferred=("PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC","Helvetica Neue","Arial");_body_px=13
+    fallback=QFontDatabase.systemFont(QFontDatabase.GeneralFont).family()
+    ui=QFont(next((f for f in preferred if f in families),fallback));ui.setPixelSize(_body_px);app.setFont(ui)
 
 
 def apply_theme(app, mode):
@@ -71,17 +99,19 @@ def apply_theme(app, mode):
     for role in (QPalette.Text, QPalette.WindowText, QPalette.ButtonText):
         pal.setColor(QPalette.Disabled, role, QColor(c.disabled))
     app.setPalette(pal)
-    app.setStyleSheet(SHEET.substitute(vars(c)))
+    sizes={key:text_px(value) for key,value in (("body",13),("small",12),("caption",11),("brand",19),
+                                                 ("title",31),("section",18),("sheet_title",22))}
+    app.setStyleSheet(SHEET.substitute(vars(c),**sizes))
 
 
 SHEET = Template("""
-QWidget {color:$ink;font-size:13px}
+QWidget {color:$ink;font-size:${body}px}
 QWidget#workspace,QStackedWidget#pages,QDialog,QMessageBox {background:$paper}
 QFrame#rail {background:$rail;border:0}
 QFrame#rail QLabel {color:#f2f1e8;background:transparent}
-QLabel#railBrand {font-size:19px;font-weight:650}
-QFrame#rail QLabel#railSmall {color:#a9b1a8;font-size:11px}
-QFrame#rail QLabel#railCaption {color:#a0aaa0;font-size:11px;font-weight:600}
+QLabel#railBrand {font-size:${brand}px;font-weight:650}
+QFrame#rail QLabel#railSmall {color:#a9b1a8;font-size:${caption}px}
+QFrame#rail QLabel#railCaption {color:#a0aaa0;font-size:${caption}px;font-weight:600}
 QFrame#rail QPushButton {text-align:left;padding:9px 12px;color:#d6dbd2;background:transparent;border:1px solid transparent;border-radius:7px}
 QFrame#rail QPushButton:hover {background:#303832;color:#fffdf6}
 QFrame#rail QPushButton:checked {background:#39443b;color:#fff7e6;border-color:#475248}
@@ -90,11 +120,11 @@ QFrame#rail QPushButton#addRoll {background:#e8c2a4;color:#302721;border-color:#
 QFrame#rail QPushButton#addRoll:hover {background:#f4cfb2}
 QPushButton#settingsButton::menu-indicator {image:none;width:0}
 QWidget#railLine {background:#3c433d}
-QLabel#kicker {color:$accent;font-size:11px;font-weight:650;letter-spacing:1.5px}
-QLabel#title {font-size:31px;font-weight:650}
-QLabel#sectionTitle {font-size:18px;font-weight:650}
-QLabel#muted,QLabel#subtle,QLabel#small {color:$muted;font-size:12px}
-QLabel#subtle {font-size:13px}
+QLabel#kicker {color:$accent;font-size:${caption}px;font-weight:650;letter-spacing:1.5px}
+QLabel#title {font-size:${title}px;font-weight:650}
+QLabel#sectionTitle {font-size:${section}px;font-weight:650}
+QLabel#muted,QLabel#subtle,QLabel#small {color:$muted;font-size:${small}px}
+QLabel#subtle {font-size:${body}px}
 QPushButton,QComboBox,QLineEdit {background:$panel;border:1px solid $line;border-radius:7px;padding:6px 10px;min-height:18px}
 QPushButton:hover,QComboBox:hover {background:$hover;border-color:$edge}
 QPushButton:pressed {background:$selected}
@@ -116,6 +146,9 @@ QComboBox {padding-right:24px;combobox-popup:0}
 QComboBox:on {border-color:$accent;background:$brush}
 QComboBox:disabled {background:$alternate;color:$disabled}
 QComboBox QLineEdit {border:0;background:transparent;padding:0}
+QSpinBox {background:$panel;border:1px solid $line;border-radius:6px;padding:4px 7px}
+QSpinBox:focus {border-color:$accent}
+QSpinBox QLineEdit {border:0;background:transparent;padding:0;min-height:0}
 QComboBox::drop-down {subcontrol-position:right center;width:22px;border:0}
 QComboBox::down-arrow {image:none}
 QComboBox QAbstractItemView,QMenu {background:$panel;color:$ink;border:1px solid $line;selection-background-color:$selected;selection-color:$on_selected;padding:5px}
@@ -130,7 +163,7 @@ QTabWidget::pane {border:0;background:transparent} QTabBar::tab {padding:8px 12p
 QTabBar::tab:selected {color:$accent;border-bottom:2px solid $accent;font-weight:600}
 QTableView {background:$panel;alternate-background-color:$alternate;selection-background-color:$selected;selection-color:$on_selected;border:1px solid $line;border-radius:7px;outline:0}
 QTableView::item {padding:3px 6px;border:0} QTableView::item:hover {background:$hover}
-QHeaderView::section {text-align:left;background:$alternate;color:$muted;border:0;border-bottom:1px solid $line;padding:6px 8px;font-size:12px}
+QHeaderView::section {text-align:left;background:$alternate;color:$muted;border:0;border-bottom:1px solid $line;padding:6px 8px;font-size:${small}px}
 QToolTip {background:$panel;color:$ink;border:1px solid $line;padding:6px}
 QSlider::groove:horizontal {height:3px;border-radius:1px;background:$line}
 QSlider::sub-page:horizontal {background:$accent;border-radius:1px}
@@ -144,8 +177,8 @@ QScrollBar::add-page,QScrollBar::sub-page {background:transparent}
 QFrame#sheet,QFrame#loupeInfo {background:$panel;border:1px solid $line}
 QFrame#loupeInfo {border-radius:10px}
 QWidget#loupeChrome,QWidget#loupeChrome QLabel {background:transparent}
-QLabel#sheetTitle {font-size:22px;font-weight:650}
-QFrame#sheet QLabel#formCaption {font-size:12px;font-weight:600;color:$muted}
+QLabel#sheetTitle {font-size:${sheet_title}px;font-weight:650}
+QFrame#sheet QLabel#formCaption {font-size:${small}px;font-weight:600;color:$muted}
 QWidget#toast {background:#343d33;border-radius:8px} QLabel#toastText {color:#fbf9ee;padding:6px 10px}
 QStatusBar {background:$paper;color:$muted;border:0} QStatusBar::item {border:0}
 """)

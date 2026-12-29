@@ -23,6 +23,8 @@ QUANTITY_CHARTS=("bar","line","pie")
 DETAIL_DIMENSIONS=("model","camera","roll","format","place","theme","month","rating")
 SCORE_METRICS=("average","five","rate")
 SCORE_CHARTS=("bar","line")
+TIMELINE_MIN_HEIGHT=280
+TIMELINE_MAX_HEIGHT=1600
 
 
 def overview_spec(raw=None):
@@ -31,7 +33,9 @@ def overview_spec(raw=None):
     def choice(key,options):
         value=raw.get(key)
         return value if value in options else options[0]
+    height=raw.get("timeline_height")
     return dict(roll_ids=raw.get("roll_ids"),layers=raw.get("layers",["average","n","rolls"]),
+                timeline_height=max(TIMELINE_MIN_HEIGHT,min(TIMELINE_MAX_HEIGHT,height)) if type(height) is int else None,
                 monthly_score=raw.get("monthly_score",False),
                 detail_chart=chart if chart in QUANTITY_CHARTS else "bar",
                 detail_dimension=choice("detail_dimension",DETAIL_DIMENSIONS),detail_metric=choice("detail_metric",("n","rolls")),

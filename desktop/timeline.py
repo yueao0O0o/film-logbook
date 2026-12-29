@@ -4,12 +4,12 @@ from collections import defaultdict
 from itertools import accumulate
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from .stocks import compact_model
 from .appearance import theme
-from .studio import rounded, textline
+from .studio import font,rounded, textline
 from .chart_scale import axis_range,month_num,month_text,period_name,period_step
 
 
@@ -62,7 +62,8 @@ class Timeline(QWidget):
     def layout_periods(self):
         self.lo,self.hi=self.span or (min(self.months,default=0),max(self.months,default=0))
         visible={n:m for n,m in self.months.items() if self.lo<=n<=self.hi}
-        self.step=period_step(visible,max(1,self.width()-96));self.display={};self.ends={}
+        label_width=max(87,QFontMetrics(font(11,QFont.DemiBold)).horizontalAdvance("2024 下半年")+16)
+        self.step=period_step(visible,max(1,self.width()-96),label_width);self.display={};self.ends={}
         bins=defaultdict(list)
         for n,m in visible.items():bins[n//self.step*self.step].append((n,m))
         for start,items in bins.items():
@@ -86,7 +87,8 @@ class Timeline(QWidget):
         self.points=[];self.bars=[];self.hot=None;self.setToolTip("");self.update()
 
     def resizeEvent(self,e):
-        self.layout_periods();super().resizeEvent(e)
+        if e.oldSize().width()!=e.size().width():self.layout_periods()
+        super().resizeEvent(e)
 
     def calendar_edges(self):
         if not self.edges:
@@ -140,7 +142,8 @@ class Timeline(QWidget):
                 p.drawLine(QPointF(left if grid else right-3,y),QPointF(right+(0 if is_score else 4),y))
                 rect=QRectF(0,y-9,left-8,18) if is_score else QRectF(right+8,y-9,40,18)
                 textline(p,rect,f"{v:g}",c.muted,10,align=Qt.AlignRight|Qt.AlignVCenter if is_score else Qt.AlignLeft|Qt.AlignVCenter)
-        last=None;last_month=None;unrated_gap=False;segments=[];labels=[]
+        last=None;last_month=None;unrated_gap=False;segments=[];labels=[];period_labels=[]
+        value_metrics=QFontMetrics(font(10,QFont.Medium));score_metrics=QFontMetrics(font(11,QFont.DemiBold))
         # Label long gaps without inventing observations or crowding actual month labels.
         dated=list(self.display) if self.step==1 else []
         for a,b in zip(dated,dated[1:]):
@@ -153,7 +156,9 @@ class Timeline(QWidget):
             a,b=edges[n-self.lo],edges[self.ends[n]-self.lo+1];center=(a+b)/2
             active=not self.span or self.span[0]<=n<=self.span[1]
             period=period_name(n,self.ends[n],self.step)
-            textline(p,QRectF(a,bottom+23,b-a,21),period,c.ink if active else c.muted,11,QFont.DemiBold,CENTER)
+            tw=min(right-left,score_metrics.horizontalAdvance(period)+5)
+            px=max(left,min(right-tw,center-tw/2))
+            period_labels.append((QRectF(px,bottom+23,tw,21),period,active))
             widths=self.widths[n]
             factor=min(2,(b-a)/sum(widths));pos=center-sum(widths)*factor/2
             scores=[]
@@ -171,9 +176,11 @@ class Timeline(QWidget):
                     bar=QRectF(bx-bw/2,bottom-height,bw,height);unit="张" if key=="n" else "卷"
                     color=getattr(c,LAYERS[key][1]);rounded(p,bar,min(3,height/2),color)
                     # Include the value label in the target so a one-roll column is easy to open.
-                    hit=bar.adjusted(-1,-19,1,0)
+                    hit=bar.adjusted(-1,-value_metrics.height()-2,1,0)
                     if active:self.bars.append((hit,key,f'{period} · {name} · {quantities}',s["ids"]))
-                    if bw>=15:labels.append((QRectF(bx-bw/2-2,bar.top()-19,bw+4,18),str(value)+unit,color,active))
+                    if bw>=15:
+                        text=str(value)+unit;tw=value_metrics.horizontalAdvance(text)+4;th=value_metrics.height()+1
+                        labels.append((QRectF(bx-tw/2,bar.top()-th-1,tw,th),text,color,active))
                 p.restore()
                 if not combined:
                     rolls=s["rolls"]
@@ -190,6 +197,12 @@ class Timeline(QWidget):
                     mark=f'{r["average"]:.2f}'
                     tip=f'{title} · 均分 {mark} 星 · {len(r["rated"])} 张已评'+(" · 目录推测月份" if r["inferred"] else "")
                     self.points.append((pt,tip,r["rated"],r["inferred"],active,mark))
+        # Allow a partial final period to label its endpoint without overlapping its neighbor.
+        last_right=-1000
+        for i,(rect,period,active) in enumerate(period_labels):
+            if rect.left()<last_right+4:continue
+            if 0<i<len(period_labels)-1 and rect.right()+4>period_labels[-1][0].left():continue
+            textline(p,rect,period,c.ink if active else c.muted,11,QFont.DemiBold,CENTER);last_right=rect.right()
         # Keep the score line above every bar, including the next month's columns.
         for a,b,gap,active in segments:
             p.setPen(QPen(QColor(c.accent if active else c.faded),2.1,Qt.DashLine if gap else Qt.SolidLine));p.drawLine(a,b)
@@ -201,7 +214,8 @@ class Timeline(QWidget):
         for pt,tip,ids,inferred,active,mark in self.points:
             color=c.accent if active else c.faded
             p.setBrush(QColor(c.panel if inferred else color));p.setPen(QPen(QColor(color),2));p.drawEllipse(pt,4.6,4.6)
-            for rect in (QRectF(pt.x()+7,pt.y()-20,36,17),QRectF(pt.x()-41,pt.y()-20,36,17),QRectF(pt.x()+7,pt.y()+2,36,17)):
+            tw=score_metrics.horizontalAdvance(mark)+4;th=score_metrics.height()+1
+            for rect in (QRectF(pt.x()+7,pt.y()-th-3,tw,th),QRectF(pt.x()-tw-5,pt.y()-th-3,tw,th),QRectF(pt.x()+7,pt.y()+2,tw,th)):
                 if rect.left()<left or rect.right()>right or any(rect.intersects(other) for other in occupied):continue
                 textline(p,rect,mark,color,11,QFont.DemiBold,CENTER);occupied.append(rect);break
         if not self.layers or (score and not counts and not self.points):
