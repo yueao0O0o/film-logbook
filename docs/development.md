@@ -21,4 +21,8 @@ python tools/pack_desktop.py --exiftool /path/to/exiftool --output /path/to/empt
 
 发布时，推送 `release/vX.Y.Z` 分支会在 Windows x64 机器上打包并启动 EXE。将同名 Release 草稿的目标设为这个提交的完整 SHA，再推送 `publish/vX.Y.Z` 分支，即可从已通过的任务取出原文件、上传并校验摘要。工作流只添加草稿附件，不自动公开版本。
 
+安装包只作为最新版稳定 Release 的附件，不提交到 Git。README 保留两个固定的 `releases/latest/download` 入口。将 Mac DMG 和 Windows EXE 都附到草稿后再公开；发布后的 `latest-installers.yml` 从这两个公开入口下载文件，核对版本、大小和 SHA-256，均通过后才移除较旧稳定版的同名安装包。历史标签、发布说明和其他附件保留。如果一个下载不可用，先修复最新版，再手动运行该工作流并填入最新标签；若用 `GITHUB_TOKEN` 发布而未触发工作流，也可从 Actions 手动运行。
+
+本地可先用 `python3 tools/retain_latest_installers.py vX.Y.Z --dry-run` 只读核对链接和待清理清单；脚本使用已登录的 GitHub CLI。
+
 仓库中另有早期的只读 HTML 试用页，可用 `python tools/make_trial.py --help` 查看生成方式。个人照片、生成的页面和片库数据库不随发行版分发。

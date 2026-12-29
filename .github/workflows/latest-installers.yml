@@ -1,0 +1,32 @@
+name: Keep only the latest release installers
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Latest published stable tag to keep (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+concurrency:
+  group: latest-release-installers
+  cancel-in-progress: false
+
+jobs:
+  retain:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify both public downloads, then clean older official installers
+        run: python3 tools/retain_latest_installers.py "$TAG" --apply

@@ -1,11 +1,49 @@
-from PySide6.QtCore import QEvent,QRectF,Qt,Signal
+from PySide6.QtCore import QDate,QEvent,QRectF,Qt,Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QDialog,QDialogButtonBox,QHBoxLayout,QLineEdit,
-                               QListWidget,QListWidgetItem,QStyle,QStyledItemDelegate,QStyleOptionViewItem,QVBoxLayout,QWidget)
+from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QDialog,QDialogButtonBox,QGridLayout,QHBoxLayout,QLineEdit,
+                               QListWidget,QListWidgetItem,QMenu,QPushButton,QStyle,QStyledItemDelegate,QStyleOptionViewItem,QVBoxLayout,QWidget,QWidgetAction)
 
 from . import panels
 from .appearance import theme
-from .studio import action,icon,label,rounded,stock_icon
+from .studio import Choice,action,icon,label,rounded,stock_icon
+from .chart_scale import month_text
+
+
+class MonthPicker(QPushButton):
+    changed=Signal()
+
+    def __init__(self,name):
+        super().__init__();self.setAccessibleName(name);self.setToolTip("选择年份，再点选月份")
+        popup=QMenu(self);self.setMenu(popup);body=QWidget()
+        box=QVBoxLayout(body);box.setContentsMargins(9,8,9,8);box.setSpacing(4)
+        nav=QHBoxLayout();box.addLayout(nav);self.year=Choice();self.year.setAccessibleName(name+"的年份")
+        for y in range(1900,2100):self.year.addItem(f"{y} 年",y)
+        self.previous=action("",lambda:self.year.setCurrentIndex(self.year.currentIndex()-1),"left","quiet")
+        self.next=action("",lambda:self.year.setCurrentIndex(self.year.currentIndex()+1),"chevron","quiet")
+        self.previous.setAccessibleName("上一年");self.next.setAccessibleName("下一年")
+        nav.addWidget(self.previous);nav.addWidget(self.year,1);nav.addWidget(self.next)
+        grid=QGridLayout();grid.setSpacing(3);box.addLayout(grid);self.months=[]
+        for m in range(1,13):
+            b=action(f"{m} 月",lambda month=m:self.choose(month),tone="segment");b.setCheckable(True)
+            self.months.append(b);grid.addWidget(b,(m-1)//4,(m-1)%4)
+        item=QWidgetAction(popup);item.setDefaultWidget(body);popup.addAction(item)
+        self.year.currentIndexChanged.connect(self.mark_selected);popup.aboutToShow.connect(self.prepare)
+        today=QDate.currentDate();self.number=None;self.set_month(today.year()*12+today.month()-1)
+
+    def set_month(self,n):
+        if self.number==n:return
+        self.number=n;self.setText(month_text(n));self.changed.emit()
+
+    def prepare(self):
+        self.year.setCurrentIndex(self.year.findData(self.number//12));self.mark_selected()
+
+    def mark_selected(self,*_):
+        y=self.year.currentData()
+        self.previous.setEnabled(y>1900);self.next.setEnabled(y<2099)
+        for i,b in enumerate(self.months):b.setChecked(self.number==y*12+i)
+
+    def choose(self,month):
+        self.set_month(self.year.currentData()*12+month-1);self.menu().hide();self.setFocus()
 
 
 class TimelineGrip(QWidget):

@@ -1,6 +1,9 @@
 """Axes and calendar buckets shared by the timeline and grouped plots."""
 from math import ceil,floor,log10
 
+SINGLE_ROLL=0
+TIMELINE_GRAINS={1:"按月",3:"按季度",12:"按年",SINGLE_ROLL:"按单卷"}
+
 
 def axis_range(values,metric,zero=False):
     values=[v for v in values if v is not None]

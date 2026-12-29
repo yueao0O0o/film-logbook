@@ -4,6 +4,7 @@ from collections import defaultdict
 
 from .catalog import labels,measures,shooting_cameras
 from .stocks import CINESTILL_800T,REMOVED_SUFFIX,resolve
+from .chart_scale import TIMELINE_GRAINS
 
 FIELDS={"model":"胶卷型号","kind":"胶片大类","theme":"主题","place":"地点",
         "camera":"拍摄相机","format":"胶片规格","rating":"星级","month":"拍摄月份","roll":"胶卷","raw_stock":"原片胶卷标签"}
@@ -44,9 +45,8 @@ def overview_spec(raw=None):
     if not (isinstance(span,(list,tuple)) and len(span)==2 and all(type(n) is int for n in span) and 1900*12<=span[0]<=span[1]<2100*12):span=None
     return dict(roll_ids=raw.get("roll_ids"),layers=raw.get("layers",["average","n","rolls"]),
                 timeline_height=max(TIMELINE_MIN_HEIGHT,min(TIMELINE_MAX_HEIGHT,height)) if type(height) is int else None,
-                timeline_step=choice("timeline_step",(1,3,12)),month_range=span,
+                timeline_step=choice("timeline_step",tuple(TIMELINE_GRAINS)),month_range=span,
                 detail_hidden=hidden_groups(raw.get("detail_hidden",{})),score_hidden=hidden_groups(raw.get("score_hidden",{})),
-                monthly_score=raw.get("monthly_score",False),
                 detail_chart=chart if chart in QUANTITY_CHARTS else "bar",
                 detail_dimension=choice("detail_dimension",DETAIL_DIMENSIONS),detail_metric=choice("detail_metric",("n","rolls")),
                 score_dimension=choice("score_dimension",DETAIL_DIMENSIONS),score_metric=choice("score_metric",SCORE_METRICS),

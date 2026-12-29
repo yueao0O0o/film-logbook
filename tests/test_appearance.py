@@ -100,8 +100,7 @@ class AppearanceTests(unittest.TestCase):
             image = plot.grab().toImage()
             bar = next(rect for rect,key,*_ in plot.bars if key == "n")
             ratio = image.devicePixelRatio()
-            from desktop.timeline import stock_color
-            self.assertEqual(image.pixelColor(round(bar.center().x()*ratio), round((bar.bottom()-5)*ratio)).name(), stock_color(w.rolls[0]["film_model"]))
+            self.assertEqual(image.pixelColor(round(bar.center().x()*ratio), round((bar.bottom()-5)*ratio)).name(), c.frames)
             glyph = w.stats.layers["n"].icon().pixmap(15, 15).toImage()
             self.assertTrue(glyph.hasAlphaChannel())
             self.assertEqual(glyph.pixelColor(0, 0).alpha(), 0)

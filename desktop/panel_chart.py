@@ -8,7 +8,7 @@ from . import panels as model
 from .stat_controls import ChartSwitch,scope_text
 from .stocks import compact_model
 from .appearance import theme
-from .studio import Choice,action,font,label,rounded,stock_icon,textline
+from .studio import Choice,action,font,icon,label,rounded,stock_icon,textline
 from .chart_scale import axis_range,month_num,month_text,period_name,period_step
 
 
@@ -136,13 +136,18 @@ class GroupChart(QWidget):
         key=self.spec["metric"];left,right,top,bottom=42,self.width()-15,26,self.height()-42;c=theme()
         rows=self.draw_rows;_,mx=self.axis(p,rows,left,right,top,bottom);slot=(right-left)/len(rows);bw=min(92,max(1,slot*.55))
         stride=max(1,ceil(78/max(1,slot)))
+        film_axis=self.category_axis and self.spec["dimension"] in ("model","roll")
         for i,r in enumerate(rows):
             x=left+slot*(i+.5);v=r["value"];height=(v or 0)/mx*(bottom-top)
             if height:rounded(p,QRectF(x-bw/2,bottom-height,bw,height),4,c.series[i%len(c.series)],c.ink if self.hot==i else None)
             if slot>=32:textline(p,QRectF(x-slot/2,bottom-height-23,slot,21),model.format_value(key,v),c.ink,12,QFont.DemiBold,Qt.AlignCenter)
-            if i%stride==0:
+            if film_axis:
+                badge=stock_icon(r["icon"]);width=min(40,max(1,slot*.9));height=width*76/96
+                if badge.isNull():badge=icon("film","muted",28)
+                badge.paint(p,QRectF(x-width/2,bottom+19-height/2,width,height).toRect())
+            elif i%stride==0:
                 room=max(slot,76);textline(p,QRectF(max(0,min(self.width()-room,x-room/2)),bottom+4,room-3,29),self.axis_label(r),c.muted,11,align=Qt.AlignCenter)
-            self.add_rect(QRectF(x-slot/2,top-10,slot,bottom-top+41),i)
+            self.add_rect(QRectF(x-slot/2,top-10,slot,self.height()-(top-10)),i)
 
     def bars(self,p):
         key=self.spec["metric"];mx=5 if key=="average" else 100 if key=="rate" else max([1]+[r["value"] or 0 for r in self.rows])

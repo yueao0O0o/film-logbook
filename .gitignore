@@ -22,3 +22,6 @@ target/
 Thumbs.db
 __pycache__/
 .venv/
+Film-Logbook-*.dmg
+Film-Logbook-*.exe
+Film-Logbook-*.zip

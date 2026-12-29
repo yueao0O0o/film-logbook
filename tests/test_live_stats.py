@@ -6,9 +6,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
-from PySide6.QtCore import QDate,QPoint,Qt,QTimer
+from PySide6.QtCore import QPoint,Qt,QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication,QLabel,QSpinBox
+from PySide6.QtWidgets import QApplication,QCalendarWidget,QDateEdit,QLabel,QSpinBox
 from desktop.studio import Choice
 from desktop.stat_controls import ChartSwitch
 from desktop.catalog import Catalog
@@ -108,24 +108,91 @@ class LiveStatsTests(unittest.TestCase):
             db.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(41,4,'unrated.jpg',0,'[]','[]')")
         w.reload();plot=s.plot;plot.grab()
         self.assertEqual({r["id"]:len(r["ids"]) for r in plot.months[month_num("2024-07")]},{1:3,2:2,4:1})
+        self.assertEqual([(p.label,len(p.rows[0]["ids"]),p.rows[0]["rolls"]) for p in plot.periods],[("2024-07",6,3),("月份未知",1,1)])
+        self.assertEqual(set(plot.points[0][2]),{11,12,21});self.assertIn("3.67",plot.points[0][1]);self.assertTrue(plot.points[0][3])
+        s.grain.setCurrentIndex(s.grain.findData(0));plot.grab()
         self.assertEqual({tuple(pt[2]) for pt in plot.points},{(11,12),(21,),(31,)})
         self.assertEqual([b[1] for b in plot.bars],["n","rolls"]*4)
         self.assertIn("7 张照片 · 4 卷",s.quantity.summary.text())
-        s.score_mode.setCurrentIndex(1);plot.grab()
+        s.grain.setCurrentIndex(s.grain.findData(1));plot.grab()
         self.assertEqual(set(plot.points[0][2]),{11,12,21});self.assertIn("3.67",plot.points[0][1])
         self.assertTrue(plot.points[0][3])
-        for key,expected in (("n",["rolls"]*4),("average",["rolls"]*4),("rolls",[])):
+        for key,expected in (("n",["rolls"]*2),("average",["rolls"]*2),("rolls",[])):
             s.layers[key].click();plot.grab();self.assertEqual([b[1] for b in plot.bars],expected)
             self.assertEqual(len(plot.points),2*int(s.layers["average"].isChecked()));self.assertEqual(len(s.visible_photos),7)
         self.assertEqual(self.lib.overview_view()["layers"],[])
         s.layers["n"].click();plot.grab();hit=plot.bars[0]
         QTest.mouseClick(plot,Qt.LeftButton,pos=hit[0].center().toPoint());self.assertEqual(w.drill_ids,set(hit[3]));w.go_back()
-        s.hints.setChecked(False);plot.grab();self.assertEqual(len(plot.bars),4)
-        self.assertEqual({tuple(ids) for _,tip,ids in plot.markers if "月份未知" in tip},{(21,22),(31,)})
+        s.hints.setChecked(False);plot.grab();self.assertEqual(len(plot.bars),2)
+        self.assertEqual([set(ids) for _,tip,ids in plot.markers if "月份未知" in tip],[{21,22,31}])
         card=s.quantity;card.dimension.setCurrentIndex(card.dimension.findData("month"));card.switch.buttons["line"].click();card.plot.grab()
         self.assertEqual([(r["key"],r["value"]) for r in card.plot.rows],[("2024-07",4),("",3)])
         self.assertEqual(len(card.plot.shapes),2)
         s.set_range((month_num("2024-07"),)*2);self.assertEqual([p["id"] for p in s.visible_photos],[11,12,13,41])
+
+    def test_calendar_year_quarter_drill_and_brush_use_only_the_months_in_scope(self):
+        w,s=self.w,self.s;plot=s.plot
+        with self.lib.db() as db:
+            db.execute("UPDATE roll SET month='2024-12' WHERE id=1")
+            db.execute("UPDATE roll SET month='2025-01' WHERE id=2")
+            for rid,month,ratings in ((4,"2025-01",[1,0,0]),(5,"2025-03",[5,5]),(6,"2025-04",[0]),(7,"2024-10",[1])):
+                db.execute("INSERT INTO roll(id,path,name,month) VALUES(?,?,?,?)",(rid,str(rid),f"{rid} 800T",month))
+                db.executemany("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(?,?,?,?,'[]','[]')",
+                               [(rid*10+i,rid,f"{i}.jpg",v) for i,v in enumerate(ratings,1)])
+        w.reload()
+        def groups(step):
+            s.grain.setCurrentIndex(s.grain.findData(step));plot.grab()
+            return {p.label:(len(r["ids"]),r["rolls"],r["average"]) for p in plot.periods for r in p.rows}
+        self.assertEqual(groups(12),{"2024":(4,2,8/3),"2025":(8,4,4),"月份未知":(1,1,3)})
+        self.assertEqual(groups(3),{"2024 Q4":(4,2,8/3),"2025 Q1":(7,3,4),"2025 Q2":(1,1,None),"月份未知":(1,1,3)})
+        self.assertEqual(len(plot.points),3)  # No score marker for the entirely unrated quarter.
+        self.assertEqual(groups(1)["2025-01"],(5,2,10/3))
+        s.set_range((month_num("2024-12"),month_num("2025-02")))
+        self.assertEqual(groups(3),{"2024 Q4":(3,1,3.5),"2025 Q1":(5,2,10/3)})
+        point=plot.points[1];QTest.mouseClick(plot,Qt.LeftButton,pos=point[0].toPoint())
+        self.assertEqual(w.drill_ids,{21,22,41});w.go_back();plot.grab()
+        rect=next(rect for rect,key,tip,_ in plot.bars if key=="rolls" and "2025 Q1" in tip)
+        QTest.mouseClick(plot,Qt.LeftButton,pos=rect.center().toPoint())
+        self.assertEqual(w.drill_ids,{21,22,41,42,43});w.go_back()
+        edges=plot.calendar_edges()
+        a,b=QPoint(round(edges[1])+5,45),QPoint(round(edges[2])-5,45)
+        QTest.mousePress(plot,Qt.LeftButton,pos=a);QTest.mouseMove(plot,b);QTest.mouseRelease(plot,Qt.LeftButton,pos=b)
+        self.assertEqual(s.span,(month_num("2025-01"),month_num("2025-02")))
+        self.assertIn("5 张照片 · 2 卷",s.quantity.summary.text())
+        s.reset.click();s.set_overview(roll_ids=[3]);plot.grab()
+        self.assertEqual([(p.label,len(p.rows)) for p in plot.periods],[("月份未知",1)])
+        self.assertIsNone(plot.brushed_indices(*plot.calendar_edges()))
+        s.set_range((month_num("2025-01"),)*2);plot.grab()
+        self.assertFalse(plot.periods or plot.points or plot.bars);self.assertIn("0 张照片 · 0 卷",s.quantity.summary.text())
+
+    def test_both_detail_columns_draw_clickable_stock_icons_and_keep_nonfilm_labels(self):
+        from desktop import panel_chart
+        from desktop.stocks import BY_NAME
+        w,s=self.w,self.s
+        with self.lib.db() as db:db.execute("UPDATE roll SET name='未记录型号的长卷名' WHERE id=3")
+        w.reload()
+        for card in (s.quantity,s.scores):
+            for dim in ("model","roll","place"):
+                with self.subTest(card=card.prefix,dim=dim):
+                    card.dimension.setCurrentIndex(card.dimension.findData(dim));plot=card.plot
+                    s.overview_scroll.ensureWidgetVisible(plot);self.app.processEvents()
+                    with patch.object(panel_chart,"textline",wraps=panel_chart.textline) as text:
+                        image=plot.grab().toImage()
+                    bottom=plot.height()-42;ratio=image.devicePixelRatio()
+                    captions=[c.args[2] for c in text.call_args_list if c.args[1].top()>bottom]
+                    if dim=="place":
+                        self.assertIn("香港",captions);continue
+                    self.assertEqual(captions,[]);self.assertTrue(any(not r["icon"] for r in plot.rows))
+                    for shape,i in list(plot.shapes):
+                        r=plot.rows[i];x=shape.boundingRect().center().x();pos=QPoint(round(x),bottom+19)
+                        # Examine the actual axis below the bars, including the generic unknown-stock glyph.
+                        colors={image.pixelColor(a,b).name() for a in range(round((x-18)*ratio),round((x+18)*ratio))
+                                for b in range(round((bottom+4)*ratio),round((bottom+34)*ratio))}
+                        self.assertGreater(len(colors),2)
+                        if r["icon"]:self.assertIn(BY_NAME[r["icon"]].color,colors)
+                        QTest.mouseMove(plot,pos);self.assertIn(r["label"],plot.toolTip())
+                        QTest.mouseClick(plot,Qt.LeftButton,pos=pos);self.assertEqual(w.drill_ids,set(r["plot_ids"]))
+                        w.go_back();s.overview_scroll.ensureWidgetVisible(plot);self.app.processEvents()
 
     def test_pie_reflows_the_card_and_keeps_sector_and_legend_drill_targets(self):
         from math import cos,pi,sin
@@ -179,14 +246,16 @@ class LiveStatsTests(unittest.TestCase):
 
     def test_legacy_overview_preserves_roll_scope_and_converts_style_only_for_detail(self):
         from desktop.statistics import Stats
-        with self.lib.db() as db:db.execute("INSERT OR REPLACE INTO stat_overview VALUES(1,?)",(json.dumps(dict(chart="pie",metric="five",detail_dimension="kind",roll_ids=[2])),))
+        with self.lib.db() as db:db.execute("INSERT OR REPLACE INTO stat_overview VALUES(1,?)",(json.dumps(dict(chart="pie",metric="five",detail_dimension="kind",roll_ids=[2],timeline_step=3,monthly_score=False)),))
         s=Stats(Catalog(self.lib.root));s.set_data(self.w.rolls,self.w.photos)
         card=s.quantity;self.assertEqual(card.dimension.currentData(),"model");self.assertEqual(card.dimension.findData("kind"),-1)
         self.assertTrue(all(w.isChecked() for w in s.layers.values()));self.assertTrue(card.switch.buttons["pie"].isChecked())
         self.assertEqual([p["id"] for p in s.visible_photos],[21,22]);self.assertEqual(card.plot.rows[0]["value"],2)
-        s.layers["rolls"].click();card.switch.buttons["line"].click();card.measure.buttons["rolls"].click()
+        self.assertEqual(s.grain.currentData(),3);self.assertNotIn("monthly_score",s.overview_view)
+        s.grain.setCurrentIndex(s.grain.findData(0));s.layers["rolls"].click();card.switch.buttons["line"].click();card.measure.buttons["rolls"].click()
         reopened=Stats(Catalog(self.lib.root));reopened.set_data(self.w.rolls,self.w.photos)
         self.assertFalse(reopened.layers["rolls"].isChecked());self.assertTrue(reopened.quantity.switch.buttons["line"].isChecked())
+        self.assertEqual((reopened.grain.currentText(),reopened.plot.step),("按单卷",0))
         self.assertEqual(reopened.quantity.plot.spec["metric"],"rolls");self.assertEqual(len(reopened.visible_photos),2)
         reopened.deleteLater();s.deleteLater()
 
@@ -338,9 +407,22 @@ class LiveStatsTests(unittest.TestCase):
             c.execute("UPDATE roll SET month='2024-12' WHERE id=1");c.execute("UPDATE roll SET month='2025-01' WHERE id=2")
             c.execute("INSERT INTO roll(id,path,name) VALUES(4,'test-4','202502 街拍 800T')")
             c.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(41,4,'1.jpg',5,'[]','[]')")
-        w.reload();s.start_month.setDate(QDate(2025,2,1));s.end_month.setDate(QDate(2024,12,1))
+        def pick(button,year,month):
+            errors=[]
+            def select():
+                try:
+                    self.assertTrue(button.menu().isVisible())
+                    button.year.setCurrentIndex(button.year.findData(year))
+                    QTest.mouseClick(button.months[month-1],Qt.LeftButton)
+                except BaseException as exc:errors.append(exc);button.menu().hide()
+            QTimer.singleShot(10,select);QTest.mouseClick(button,Qt.LeftButton);QTest.qWait(15)
+            if errors:raise errors[0]
+        w.reload();self.assertFalse(s.findChildren(QCalendarWidget));self.assertFalse(s.findChildren(QDateEdit))
+        pick(s.start_month,2025,2);pick(s.end_month,2024,12)
         self.assertFalse(s.apply_months.isEnabled());self.assertIsNone(s.span)
-        s.start_month.setDate(QDate(2024,12,1));s.end_month.setDate(QDate(2025,1,1));s.apply_months.click()
+        s.reset.click();self.assertTrue(s.apply_months.isEnabled());self.assertIsNone(s.span)
+        self.assertEqual(s.input_range(),(month_num("2024-12"),month_num("2025-02")))
+        pick(s.start_month,2024,12);pick(s.end_month,2025,1);s.apply_months.click()
         wanted={11,12,13,21,22}
         self.assertEqual({p["id"] for p in s.visible_photos},wanted)
         for card in (s.quantity,s.scores):self.assertEqual({i for r in card.rows for i in r["ids"]},wanted)
@@ -352,7 +434,7 @@ class LiveStatsTests(unittest.TestCase):
             self.assertIn("2 卷 · 5 张",d.message.text());d.reject()
         self.modal(s.new_btn,PanelEditor,check_editor)
         s.load_panels();n=month_num("2025-02");s.plot.brushed.emit((n,n))
-        self.assertEqual(s.start_month.date(),QDate(2025,2,1));self.assertEqual(s.end_month.date(),QDate(2025,2,1))
+        self.assertEqual(s.input_range(),(n,n));self.assertEqual(s.start_month.text(),"2025-02")
         s.load_panels(pid);self.assertEqual(s.custom.totals["n"],1);s.hints.setChecked(False);self.assertEqual(s.custom.totals["n"],0)
         reopened=type(s)(Catalog(self.lib.root));reopened.set_data(w.rolls,w.photos);self.assertEqual(reopened.span,(n,n));reopened.deleteLater()
         s.reset.click();self.assertEqual(s.custom.totals["n"],7);self.assertIsNone(self.lib.overview_view()["month_range"])
