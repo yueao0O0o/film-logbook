@@ -11,6 +11,15 @@
 
 [最新版发布说明](https://github.com/yueao0O0o/film-logbook/releases/latest)
 
+## 拍摄统计示例
+
+同一份示例片库（11 卷、337 张照片）：左图展示每月的拍摄情况和各胶卷型号的张数占比，右图是点「分享」导出的 PNG 长图。点击图片可查看原图。
+
+<p align="center">
+  <a href="docs/images/statistics-overview.png"><img src="docs/images/statistics-overview.png" width="71%" alt="拍摄统计页：2026 年 1 至 6 月各月的均分、照片张数、卷数，以及各胶卷型号的张数占比"></a>
+  <a href="docs/images/statistics-share.png"><img src="docs/images/statistics-share.png" width="26%" alt="分享长图：均分 4.10 星，337 张照片，已计花费 1,170 元，下方展示时间线、数量、分数和花费明细"></a>
+</p>
+
 ## 从第一卷开始
 
 1. **添加胶卷**可以从文件夹导入，也可以新建空卷后添加本地 JPG/JPEG。每个导入文件夹单独成卷；胶片规格支持 135 和 120，未标记的默认 135。已有一批扫描件时，可先看[胶卷文件夹怎么命名](#胶卷文件夹怎么命名)。
