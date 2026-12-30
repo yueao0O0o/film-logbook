@@ -1,49 +1,38 @@
-from PySide6.QtCore import QDate,QEvent,QRectF,Qt,Signal
+from PySide6.QtCore import QEvent,QRectF,Qt,Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QDialog,QDialogButtonBox,QGridLayout,QHBoxLayout,QLineEdit,
-                               QListWidget,QListWidgetItem,QMenu,QPushButton,QStyle,QStyledItemDelegate,QStyleOptionViewItem,QVBoxLayout,QWidget,QWidgetAction)
+from PySide6.QtWidgets import (QApplication,QButtonGroup,QCheckBox,QDialog,QDialogButtonBox,QFrame,QHBoxLayout,QLayout,QLineEdit,
+                               QListWidget,QListWidgetItem,QScrollArea,QSizePolicy,QStyle,QStyledItemDelegate,QStyleOptionViewItem,QVBoxLayout,QWidget)
 
 from . import panels
 from .appearance import theme
-from .studio import Choice,action,icon,label,rounded,stock_icon
-from .chart_scale import month_text
+from .studio import action,icon,label,rounded,stock_icon
 
 
-class MonthPicker(QPushButton):
-    changed=Signal()
+def chart_card():
+    card=QWidget();card.setObjectName("chartBox")
+    box=QVBoxLayout(card);box.setContentsMargins(14,10,14,8);box.setSpacing(5)
+    return card,box
 
-    def __init__(self,name):
-        super().__init__();self.setAccessibleName(name);self.setToolTip("选择年份，再点选月份")
-        popup=QMenu(self);self.setMenu(popup);body=QWidget()
-        box=QVBoxLayout(body);box.setContentsMargins(9,8,9,8);box.setSpacing(4)
-        nav=QHBoxLayout();box.addLayout(nav);self.year=Choice();self.year.setAccessibleName(name+"的年份")
-        for y in range(1900,2100):self.year.addItem(f"{y} 年",y)
-        self.previous=action("",lambda:self.year.setCurrentIndex(self.year.currentIndex()-1),"left","quiet")
-        self.next=action("",lambda:self.year.setCurrentIndex(self.year.currentIndex()+1),"chevron","quiet")
-        self.previous.setAccessibleName("上一年");self.next.setAccessibleName("下一年")
-        nav.addWidget(self.previous);nav.addWidget(self.year,1);nav.addWidget(self.next)
-        grid=QGridLayout();grid.setSpacing(3);box.addLayout(grid);self.months=[]
-        for m in range(1,13):
-            b=action(f"{m} 月",lambda month=m:self.choose(month),tone="segment");b.setCheckable(True)
-            self.months.append(b);grid.addWidget(b,(m-1)//4,(m-1)%4)
-        item=QWidgetAction(popup);item.setDefaultWidget(body);popup.addAction(item)
-        self.year.currentIndexChanged.connect(self.mark_selected);popup.aboutToShow.connect(self.prepare)
-        today=QDate.currentDate();self.number=None;self.set_month(today.year()*12+today.month()-1)
 
-    def set_month(self,n):
-        if self.number==n:return
-        self.number=n;self.setText(month_text(n));self.changed.emit()
+class DetailSection(QScrollArea):
+    """The title, controls, chart and table scroll horizontally as one card."""
+    def __init__(self):
+        super().__init__();self.setFrameShape(QFrame.NoFrame);self.setWidgetResizable(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+        card,self.box=chart_card();self.box.setSizeConstraint(QLayout.SetMinimumSize);self.setWidget(card)
 
-    def prepare(self):
-        self.year.setCurrentIndex(self.year.findData(self.number//12));self.mark_selected()
+    def fit_height(self):
+        self.box.invalidate();self.box.activate()
+        self.setFixedHeight(self.box.sizeHint().height()+self.horizontalScrollBar().sizeHint().height()+2)
 
-    def mark_selected(self,*_):
-        y=self.year.currentData()
-        self.previous.setEnabled(y>1900);self.next.setEnabled(y<2099)
-        for i,b in enumerate(self.months):b.setChecked(self.number==y*12+i)
+    def resizeEvent(self,event):
+        previous=self.plot.height();super().resizeEvent(event);self.fit_table()
+        if self.plot.height()!=previous:self.fit_height()
 
-    def choose(self,month):
-        self.set_month(self.year.currentData()*12+month-1);self.menu().hide();self.setFocus()
+    def wheelEvent(self,event):
+        delta=event.pixelDelta() if not event.pixelDelta().isNull() else event.angleDelta()
+        if abs(delta.y())>=abs(delta.x()) and not event.modifiers()&Qt.ShiftModifier:event.ignore();return
+        super().wheelEvent(event)
 
 
 class TimelineGrip(QWidget):
@@ -135,19 +124,21 @@ class RollChecks(QStyledItemDelegate):
 
 class RollPicker(QDialog):
     """All follows future imports; an explicit selection contains stable roll IDs."""
-    def __init__(self,parent,rolls,roll_ids):
-        super().__init__(parent);self.setWindowTitle("参与统计的胶卷");self.resize(505,423)
+    def __init__(self,parent,rolls,roll_ids,panel=False):
+        super().__init__(parent);title="面板限定胶卷" if panel else "统计胶卷范围";self.setWindowTitle(title);self.resize(505,423)
         box=QVBoxLayout(self);box.setContentsMargins(20,17,20,16);box.setSpacing(8)
-        box.addWidget(label("参与统计的胶卷","sectionTitle"))
-        box.addWidget(label("按整卷选择范围，顶部的照片筛选在这个范围内生效。","muted"))
-        self.search=QLineEdit();self.search.setPlaceholderText("搜索胶卷名称");self.search.setClearButtonEnabled(True);box.addWidget(self.search)
+        box.addWidget(label(title,"sectionTitle"))
+        box.addWidget(label("选择会保存到本面板，与全局筛选取交集。" if panel else "应用后，所有统计图表和明细使用同一组选卷。","muted"))
+        self.search=QLineEdit();self.search.setPlaceholderText("搜索卷名、胶卷型号或拍摄月份");self.search.setClearButtonEnabled(True);box.addWidget(self.search)
         row=QHBoxLayout();self.all=QCheckBox("全部胶卷（包括以后导入的卷）");row.addWidget(self.all);row.addStretch()
+        self.matches=action("仅选搜索结果",self.select_matches);self.matches.hide();row.addWidget(self.matches)
         self.none=action("清空选择",lambda:self.set_all(False),tone="quiet");row.addWidget(self.none);box.addLayout(row)
         self.list=QListWidget();self.list.setAccessibleName("按卷勾选");self.list.setAlternatingRowColors(True);box.addWidget(self.list,1)
         self.list.setItemDelegate(RollChecks(self.list));self.list.setSpacing(2)
         chosen=set(roll_ids or ())
         for r in rolls:
             item=QListWidgetItem(stock_icon(r.get("film_icon","")),r["name"]);item.setData(Qt.UserRole,r["id"])
+            item.setData(Qt.UserRole+1," ".join((r["name"],r.get("film_model",""),r.get("month") or r.get("hint",""))).casefold())
             item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if roll_ids is None or r["id"] in chosen else Qt.Unchecked)
             item.setToolTip(r.get("path") or r["name"]);self.list.addItem(item)
@@ -155,7 +146,7 @@ class RollPicker(QDialog):
         self.all.clicked.connect(self.set_all)
         self.list.itemChanged.connect(self.individual);self.search.textChanged.connect(self.search_rolls)
         footer=QHBoxLayout();self.count=label("","muted");footer.addWidget(self.count);footer.addStretch()
-        buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel);buttons.button(QDialogButtonBox.Ok).setText("应用")
+        buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel);buttons.button(QDialogButtonBox.Ok).setText("应用选卷")
         buttons.button(QDialogButtonBox.Cancel).setText("取消");buttons.accepted.connect(self.accept);buttons.rejected.connect(self.reject)
         footer.addWidget(buttons);box.addLayout(footer);self.update_count()
 
@@ -167,7 +158,10 @@ class RollPicker(QDialog):
 
     def update_count(self):
         ids=self.selection();n=self.list.count()
-        self.count.setText(f"全部 {n} 卷" if ids is None else f"已选 {len(ids)} / {n} 卷")
+        text=f"全部 {n} 卷" if ids is None else f"已选 {len(ids)} / {n} 卷"
+        if self.search.text().strip():
+            hits=sum(not i.isHidden() for i in self.items());text+=f" · 搜到 {hits} 卷";self.matches.setEnabled(hits>0)
+        self.count.setText(text)
 
     def individual(self,*_):
         self.all.setChecked(False);self.update_count()
@@ -179,7 +173,13 @@ class RollPicker(QDialog):
 
     def search_rolls(self,text):
         text=text.strip().casefold()
-        for i in self.items():i.setHidden(text not in i.text().casefold())
+        for i in self.items():i.setHidden(text not in i.data(Qt.UserRole+1))
+        self.matches.setVisible(bool(text));self.update_count()
+
+    def select_matches(self):
+        self.list.blockSignals(True)
+        for i in self.items():i.setCheckState(Qt.Unchecked if i.isHidden() else Qt.Checked)
+        self.list.blockSignals(False);self.all.setChecked(False);self.update_count()
 
 
 class ChartSwitch(QWidget):
@@ -199,7 +199,7 @@ class ChartSwitch(QWidget):
             name={"bar":"柱状","line":"折线","pie":"饼图","rank":"横条"}[key]
             if view["dimension"]!=spec["dimension"]:name="按月折线"
             if view["metric"]!=spec["metric"]:name="张数饼图"
-            tip=f'{panels.CHARTS[key]}：按{panels.DIMENSIONS[view["dimension"]]}看{panels.METRICS[view["metric"]]}'
+            tip=f'{panels.CHARTS[key]}：按{panels.DIMENSIONS[view["dimension"]]}看{panels.CHART_METRICS[view["metric"]]}'
             b.setText(name);b.setToolTip(tip);b.setAccessibleName(tip);b.setChecked(key==spec["chart"])
 
 

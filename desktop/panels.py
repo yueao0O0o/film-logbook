@@ -10,6 +10,7 @@ FIELDS={"model":"胶卷型号","kind":"胶片大类","theme":"主题","place":"�
         "camera":"拍摄相机","format":"胶片规格","rating":"星级","month":"拍摄月份","roll":"胶卷","raw_stock":"原片胶卷标签"}
 DIMENSIONS={k:v for k,v in FIELDS.items() if k!="raw_stock"}
 METRICS={"n":"照片张数","rolls":"胶卷数","five":"五星张数","average":"平均星级","rate":"出片率"}
+CHART_METRICS={**METRICS,"cost":"已计成本"}
 CHARTS={"bar":"柱状图","line":"折线图","pie":"饼图","rank":"横向条形图"}
 OPS={"eq":"等于","ne":"不等于","ge":"至少 / 不早于","le":"至多 / 不晚于","empty":"未填写"}
 TAG={"theme":"主题","place":"地点","raw_stock":"胶卷"}
@@ -50,7 +51,9 @@ def overview_spec(raw=None):
                 detail_chart=chart if chart in QUANTITY_CHARTS else "bar",
                 detail_dimension=choice("detail_dimension",DETAIL_DIMENSIONS),detail_metric=choice("detail_metric",("n","rolls")),
                 score_dimension=choice("score_dimension",DETAIL_DIMENSIONS),score_metric=choice("score_metric",SCORE_METRICS),
-                score_chart=choice("score_chart",SCORE_CHARTS),detail_camera=raw.get("detail_camera"),score_camera=raw.get("score_camera"))
+                score_chart=choice("score_chart",SCORE_CHARTS),detail_camera=raw.get("detail_camera"),score_camera=raw.get("score_camera"),
+                cost_dimension=choice("cost_dimension",("kind","model","roll")),cost_chart=choice("cost_chart",("bar","pie")),
+                cost_hidden=raw.get("cost_hidden",{}),cost_plan=choice("cost_plan",("all_x5","cine_x5")))
 
 
 def stock_fields(spec):
@@ -204,4 +207,7 @@ def compute(spec,rolls,photos,threshold=4,all_frames=False,hints=True,score_bins
 
 def format_value(metric,value):
     if value is None:return "—"
+    if metric=="cost":
+        from .costs import money
+        return money(round(value*100))
     return f"{value:.2f}" if metric=="average" else f"{value:.1f}%" if metric=="rate" else str(value)

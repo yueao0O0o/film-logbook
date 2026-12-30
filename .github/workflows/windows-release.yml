@@ -50,11 +50,11 @@ jobs:
           python -m unittest discover -s tests -p test_studio.py -v
       - name: Check library management, source relinking, and explicit metadata writes
         run: python -m unittest discover -s tests -p test_library_manager.py -v
-      - name: Check thumbnail eviction, original-image loading, film aliases, and background mode
+      - name: Check photo loading and zoom, film costs, panels, and background mode
         working-directory: tests
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m unittest -v test_photo_cache test_panels test_background
+        run: python -m unittest -v test_photo_cache test_panels test_background test_costs
       - name: Package the application
         run: python tools/pack_desktop.py --exiftool "$env:FILMLOG_TEST_EXIF" --output dist
       - name: Launch the standalone EXE and test its bundled dependencies

@@ -6,19 +6,23 @@ from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QPoint, 
 from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListView, QListWidgetItem,
-    QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget, QFrame, QApplication)
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget, QFrame, QApplication)
 
 from . import appearance
 from .cache_settings import CacheSettings
-from .catalog import DETAIL_FIELDS,FORMAT_PREFIXES,display_rating,effective_tags,is_pending as pending,labels,shooting_cameras
+from .catalog import DETAIL_FIELDS,FORMAT_PREFIXES,display_rating,effective_tags,is_pending as pending,labels,missing_fields,photo_edits,shooting_cameras
+from .costs import DOUBLE_X,PROCESSES,SCANNERS,process_tokens
 from .management import LibraryManagement
 from .source_watch import SourceWatch,watch_inputs
 from .roll_picker import RollFolderPicker
 from .statistics import Stats
+from .stat_scope import mark
 from .pictures import Pictures,read_image
-from .studio import META, Choice, Pages, PhotoTiles, RollCovers, Tiles, Toast, Tween, action, fit, icon, label, reduced, stock_icon
-from .stocks import BY_NAME,KINDS,compact_model,marked_aliases,resolve
-from .tag_filters import TagFilters,tag_index
+from .shortcuts import HELP_KEY,HINT_PREF,ZOOM_GESTURE,ShortcutGuide
+from .studio import META, Choice, Pages, PhotoTiles, RailMenuButton, RollCovers, Tiles, Toast, Tween, action, badge_style, fit, icon, label, reduced, set_stock_badges, stock_icon
+from .stock_settings import LibrarySettings,RollPrices
+from .stocks import BY_NAME,KINDS,REMOVED_SUFFIX,compact_model,marked_aliases,resolve
+from .tag_filters import PhotoFilterFields,TagFilters,tag_index
 from .viewer import Loupe, TagSheet
 from .vision import suggest, vectors
 
@@ -77,6 +81,7 @@ class Window(QMainWindow,LibraryManagement):
 
     def __init__(self,library):
         super().__init__();self.lib=library;self.job=None;self.scope=None;self.scope_title="全部照片";self.drill_ids=None
+        self.studio_cfg=library.studio_settings();set_stock_badges(self.studio_cfg["badges"])
         self.import_directory=None;self.scan_progress.connect(self.statusBar().showMessage)
         self._rev=0;self._view_rev=0;self._stats_key=None;self._quick=None;self.missing_field=None;self._reset_scroll=False;self._compact=None
         self.pictures=Pictures(library,self);self.setWindowTitle("胶片手记 · Film Logbook");self.resize(1240,810)
@@ -91,16 +96,17 @@ class Window(QMainWindow,LibraryManagement):
         def caption(text):
             w=label(text,"railCaption");rail.addWidget(w);self.captions.append(w)
         def nav(text,fn,glyph,check=True):
-            b=action(text,fn,glyph,color="#d7ded2");b.setCheckable(check);b.setAccessibleName(text);b.setToolTip(text)
+            b=action(text,fn,glyph,color="#d7ded2",button_class=QPushButton if check else RailMenuButton);b.setCheckable(check);b.setAccessibleName(text);b.setToolTip(text)
             self.navs.append((b,text));rail.addWidget(b);return b
         caption("工作区");self.home_btn=nav("胶卷片库",self.home,"grid");self.stats_btn=nav("拍摄统计",self.show_stats,"chart")
         rail.addSpacing(24);caption("整理队列")
         self.missing_btn=nav("待补资料",lambda:self.quick("missing"),"tag");self.dirty_btn=nav("待写入",lambda:self.quick("dirty"),"draft")
         rail.addStretch()
-        self.add_btn=nav("添加胶卷",None,"plus",False);self.add_btn.setObjectName("addRoll");self.add_btn.setIcon(icon("plus","#302721"));self.install_add_menu()
+        self.add_btn=nav("添加胶卷",None,"newroll",False);self.add_btn.setObjectName("addRoll");self.add_btn.setIcon(icon("newroll","#302721",21));self.add_btn.setIconSize(QSize(21,21));self.install_add_menu()
         spacer=QWidget();spacer.setObjectName("railLine");spacer.setFixedHeight(1);rail.addSpacing(9);rail.addWidget(spacer);rail.addSpacing(5)
         self.settings_btn=nav("设置",None,"settings",False);self.settings_btn.setObjectName("settingsButton")
-        menu=QMenu(self.settings_btn);self.settings_btn.setMenu(menu)
+        menu=QMenu(self.settings_btn);self.settings_btn.setMenu(menu);menu.setMinimumWidth(210)
+        menu.addAction(icon("film","accent"),"胶卷标识与价格…",self.library_settings);menu.addSeparator()
         modes=QActionGroup(menu)
         for mode,name in (("light","日间模式"),("dark","夜间模式")):
             item=menu.addAction(name);item.setData(mode);item.setCheckable(True);modes.addAction(item)
@@ -114,24 +120,25 @@ class Window(QMainWindow,LibraryManagement):
             sizes.triggered.connect(self.select_text_size)
         menu.addSeparator();motion=menu.addAction("减少动态效果");motion.setCheckable(True);motion.setChecked(reduced())
         motion.toggled.connect(self.toggle_motion)
+        self.guide_action=menu.addAction("快捷键提示…",self.shortcut_guide)
+        self.guide_action.setShortcut(QKeySequence("Ctrl+/"));self.addAction(self.guide_action)
         menu.addAction("缩略图缓存…",self.cache_settings)
         self.local_info=label("","railSmall");rail.addWidget(self.local_info)
         self.work=QWidget();base.addWidget(self.work,1);outer=QVBoxLayout(self.work);outer.setContentsMargins(26,17,26,15);outer.setSpacing(9)
-        top=QHBoxLayout();outer.addLayout(top);self.back_btn=action("返回",self.go_back,"back","quiet");top.addWidget(self.back_btn)
+        top=QHBoxLayout();self.nav_bar=top;outer.addLayout(top);self.back_btn=action("返回",self.go_back,"back","quiet");top.addWidget(self.back_btn)
         self.breadcrumb=label("本地片库","muted");top.addWidget(self.breadcrumb);top.addStretch()
         self.filter_btn=action("筛选",self.toggle_filters,"filter");self.filter_btn.setCheckable(True);top.addWidget(self.filter_btn)
         self.filter_box=QWidget();self.filter_box.setObjectName("filterBox");outer.addWidget(self.filter_box)
         filter_rows=QVBoxLayout(self.filter_box);filter_rows.setContentsMargins(10,4,10,5);filter_rows.setSpacing(4)
-        filt=QHBoxLayout();filt.setSpacing(7);filter_rows.addLayout(filt)
         self.filter_box.hide();self.filter_anim=Tween(self,lambda n:self.filter_box.setMaximumHeight(round(n)))
         self.stars=combo([("全部","all"),("4–5 星","high")]+[(f"{i} 星",i) for i in range(5,0,-1)]+[("未评分",0)])
-        self.filters={}
+        self.filters={};fields=[]
         for title,w in [("星级",self.stars)]+[(cat,Choice()) for cat in ROLL_FILTERS]:
-            filt.addWidget(label({"种类":"胶片大类","型号":"胶卷型号"}.get(title,title),"muted"));filt.addWidget(w)
-            w.setMinimumContentsLength(8 if title=="型号" else 3);w.setSizeAdjustPolicy(Choice.AdjustToMinimumContentsLengthWithIcon);w.setMaximumWidth(158)
+            fields.append(({"种类":"胶片大类","型号":"胶卷型号"}.get(title,title),w))
+            w.setMinimumContentsLength(8 if title=="型号" else 3);w.setSizeAdjustPolicy(Choice.AdjustToMinimumContentsLengthWithIcon)
             if title!="星级":self.filters[title]=w
             w.currentIndexChanged.connect(self.refresh_page)
-        filt.addStretch();filt.addWidget(action("清除照片筛选",self.clear_filters,tone="quiet"))
+        self.photo_fields=PhotoFilterFields(fields,self.clear_filters);filter_rows.addWidget(self.photo_fields)
         self.tag_filters=TagFilters();filter_rows.addWidget(self.tag_filters);self.tag_filters.changed.connect(self.refresh_page)
         self.pages=Pages();outer.addWidget(self.pages,1)
         self.overview=QWidget();ov=QVBoxLayout(self.overview);ov.setContentsMargins(0,0,0,0);ov.setSpacing(7)
@@ -152,8 +159,7 @@ class Window(QMainWindow,LibraryManagement):
         tools.addSpacing(6);tools.addWidget(label("封面大小","muted"))
         self.cover_zoom=QSlider(Qt.Horizontal);self.cover_zoom.setRange(RollCovers.MIN_SIZE,RollCovers.MAX_SIZE)
         self.cover_zoom.setValue(self.folders.cover_size);self.cover_zoom.setAccessibleName("胶卷封面大小");self.cover_zoom.setMaximumWidth(132)
-        tip=("⌘" if sys.platform=="darwin" else "Ctrl")+" + 滚轮缩放胶卷封面"
-        self.cover_zoom.setToolTip(tip);tools.addWidget(self.cover_zoom);ov.addSpacing(4)
+        tools.addWidget(self.cover_zoom);ov.addSpacing(4)
         self.cover_zoom.valueChanged.connect(self.folders.set_cover_size)
         self.folders.sizeChanged.connect(self.cover_zoom.setValue)
         self.folders.sizeChanged.connect(lambda v:self.cover_prefs.setValue("library/coverSize",v))
@@ -174,7 +180,7 @@ class Window(QMainWindow,LibraryManagement):
         self.queue_hint=label("选择要补的项目；同一张照片在「全部」只算一次","muted");gtools.addWidget(self.queue_hint)
         gtools.addStretch();self.mode_buttons=[]
         for idx,(txt,glyph) in enumerate([("网格","grid"),("列表","list")]):
-            b=action(txt,lambda i=idx:self.set_view(i),glyph,"segment");b.setCheckable(True);b.setChecked(idx==0);gtools.addWidget(b);self.mode_buttons.append(b)
+            b=action(txt,lambda i=idx:self.choose_photo_view(i),glyph,"segment");b.setCheckable(True);b.setChecked(idx==0);gtools.addWidget(b);self.mode_buttons.append(b)
         self.grid_on=True
         gtools.addSpacing(6);gtools.addWidget(label("大小","muted"));self.zoom=QSlider(Qt.Horizontal);self.zoom.setRange(116,285);self.zoom.setValue(186)
         self._zoom_anchor=None;self.zoom.setAccessibleName("照片大小");self.zoom.setMaximumWidth(150);gtools.addWidget(self.zoom)
@@ -201,20 +207,25 @@ class Window(QMainWindow,LibraryManagement):
         self.write_btn=action("写入元数据",self.write,"check","primary")
         for b in (self.edit_btn,self.ai_btn,self.remove_photo_btn,self.discard_btn,self.write_btn):gl.addWidget(b)
         self.pages.addWidget(self.gallery)
-        self.stats=Stats(self.lib);self.stats.drill.connect(lambda name,ids:self.open_gallery(title=name,ids=ids))
-        self.pages.addWidget(self.stats)
+        self.stats=Stats(self.lib,self.studio_cfg);self.stats.drill.connect(lambda name,ids:self.open_gallery(title=name,ids=ids))
+        self.stats.cost.rates.connect(lambda:self.library_settings(1));self.stats.cost.edit_roll.connect(lambda rid:self.roll_notes(rid,"成本"))
+        self.pages.addWidget(self.stats);self.stats.clear_photo_conditions.connect(self.clear_photo_conditions)
+        self.pages.currentChanged.connect(self.place_photo_filters)
         self.loupe=Loupe(self.host,self.pictures);self.loupe.edit_requested.connect(lambda pid:self.edit([pid]))
-        self.loupe.locate_requested.connect(self.locate_photo)
+        self.loupe.locate_requested.connect(self.locate_photo);self.loupe.grid_requested.connect(self.grid_from_loupe)
+        self.loupe.rate_requested.connect(lambda pid,score:self.rate_photos([pid],score))
         self.sheet=TagSheet(self.host);self.sheet.apply_requested.connect(self.stage_sheet);self.sheet.revealed.connect(self.loupe.reserve_for_sheet)
         self.sheet.roll_requested.connect(self.roll_notes)
         self.toast=Toast(self.host)
         self.source_watch=SourceWatch(self);self.source_watch.changed.connect(self.sources_changed)
         QApplication.instance().applicationStateChanged.connect(self.check_active)
         self.host.installEventFilter(self);self.wall.viewport().installEventFilter(self)
+        self.wall.installEventFilter(self);self.folders.installEventFilter(self)
         self.back_key=QShortcut(QKeySequence("Alt+Left"),self);self.back_key.activated.connect(self.go_back)
         self.statusBar().setSizeGripEnabled(False);self.statusBar().hide()
         self.statusBar().messageChanged.connect(lambda txt:self.statusBar().setVisible(bool(txt)))
-        self.reload()
+        self.set_shortcut_hints(self.cover_prefs.value(HINT_PREF,True,type=bool),save=False);self.reload()
+        if self.folders.count():self.folders.setFocus()
 
     def reload(self):
         self.apply_library(read_library(self.lib,self.pictures.aspect));self.refresh_page();self.sync_overlays()
@@ -226,6 +237,12 @@ class Window(QMainWindow,LibraryManagement):
         self.source_watch.set_sources(self.watch_inputs)
         self.local_info.setText(f'本地片库  ·  {len(self.rolls)} 卷 / {len(self.photos)} 张')
         self.layout_rail()
+        self.refresh_stock_filters()
+
+    def refresh_stock_filters(self):
+        for r in self.rolls:
+            m=r["film_model"]
+            r["film_icon"]=m if m and (m.removesuffix(REMOVED_SUFFIX) in BY_NAME or badge_style(m)) else ""
         for cat,w in self.filters.items():
             previous=w.currentData();w.blockSignals(True);w.clear();w.addItem("全部",None)
             vals={r[ROLL_FILTERS[cat]]:r["film_icon"] for r in self.rolls}
@@ -252,6 +269,25 @@ class Window(QMainWindow,LibraryManagement):
         if self.busy_library():return
         d=CacheSettings(self,self.pictures);d.exec();d.deleteLater()
 
+    def shortcut_guide(self):
+        d=ShortcutGuide(self,self.shortcut_hints);d.hints.toggled.connect(self.set_shortcut_hints);d.exec();d.deleteLater()
+
+    def set_shortcut_hints(self,on,save=True):
+        self.shortcut_hints=on;self.loupe.set_hints(on)
+        self.cover_zoom.setToolTip(ZOOM_GESTURE+" 缩放胶卷封面" if on else "缩放胶卷封面")
+        self.mode_buttons[0].setToolTip("照片网格"+("  ·  G" if on else ""))
+        self.sheet.dismiss.setToolTip("关闭"+("  ·  Esc" if on else ""))
+        self.guide_action.setToolTip("查看片库快捷键  ·  "+HELP_KEY)
+        if save:self.cover_prefs.setValue(HINT_PREF,on);self.update_actions()
+
+    def library_settings(self,tab=0):
+        d=LibrarySettings(self,self.studio_cfg,self.rolls,int(tab))
+        if d.exec()==QDialog.Accepted and d.cfg!=self.studio_cfg:
+            self.lib.save_studio_settings(d.cfg);self.studio_cfg=d.cfg;self.stats.cost_cfg=d.cfg
+            set_stock_badges(d.cfg["badges"]);self.refresh_stock_filters()
+            self._rev+=1;self.refresh_page();self.sync_overlays();self.toast.notify("已更新本地胶卷标识与价目表")
+        d.deleteLater()
+
     def sync_overlays(self):
         if self.sheet.isVisible():
             if all(i in self.byid for i in self.sheet.targets):self.sheet.update_context(self.byid,self.rollmap)
@@ -276,11 +312,32 @@ class Window(QMainWindow,LibraryManagement):
         width=max(176,layout.sizeHint().width()) if appearance.windows_ui() and not compact else 176
         self.rail.setFixedWidth(68 if compact else width)
 
+    def browser_key(self,view,event):
+        # Single keys belong to the browser views, so editors, filters and menus keep normal typing.
+        if event.modifiers() not in (Qt.NoModifier,Qt.KeypadModifier) or not view.isVisible() or self.loupe.isVisible() or self.sheet.isVisible():return False
+        key=event.key()
+        if key==Qt.Key_G:
+            if view is self.folders:self.set_cover_view(True)
+            elif not self.grid_on:self.set_view(0)
+        elif view is self.folders and key in (Qt.Key_Return,Qt.Key_Enter):
+            if not event.isAutoRepeat() and self.folders.currentItem():self.activate_folder(self.folders.currentItem())
+        elif view is self.wall and key in (Qt.Key_E,Qt.Key_Return,Qt.Key_Enter):
+            if not event.isAutoRepeat() and view.count():
+                pid=view.currentIndex().data(Qt.UserRole);ids=self.ids()
+                if ids and pid not in ids:pid=ids[0]
+                self.detail(pid if pid is not None else view.index(0).data(Qt.UserRole))
+        elif view is self.wall and Qt.Key_0<=key<=Qt.Key_5:
+            if not event.isAutoRepeat():self.rate_photos(self.ids(),key-Qt.Key_0)
+        else:return False
+        return True
+
     def eventFilter(self,obj,event):
+        if event.type()==QEvent.KeyPress and (obj is self.wall or obj is self.folders) and self.browser_key(obj,event):return True
         if event.type()==QEvent.Resize:
             if obj is self.host:
                 self.loupe.setGeometry(self.host.rect());self.sheet.setGeometry(self.host.rect());self.toast.place()
                 if hasattr(self,"counts") and self._compact!=(self.width()<950):self.layout_rail()
+                if hasattr(self,"photos") and (event.oldSize().width()>=1100)!=(event.size().width()>=1100):self.update_actions()
             elif obj is self.wall.viewport() and not self.grid_on and event.oldSize().width()!=event.size().width():
                 QTimer.singleShot(0,self.size_frames)
         return super().eventFilter(obj,event)
@@ -297,7 +354,7 @@ class Window(QMainWindow,LibraryManagement):
         if mode==appearance.windows_text_mode():return
         appearance.preferences().setValue("windowsTextSize",mode)
         app=QApplication.instance();appearance.configure_text(app);appearance.apply_theme(app,appearance.theme().mode)
-        self.pages.veil.clear();self.layout_rail();self.stats.refresh_type()
+        self.pages.veil.clear();self.layout_rail();self.photo_fields.arrange();self.stats.refresh_type()
 
     def toggle_motion(self,enabled):
         QApplication.instance().setProperty("reduceMotion",enabled)
@@ -311,6 +368,23 @@ class Window(QMainWindow,LibraryManagement):
             self.filter_box.show();self.filter_anim.run(h,self.filter_box.sizeHint().height(),150,lambda:self.filter_box.setMaximumHeight(16777215))
         else:self.filter_anim.run(self.filter_box.height(),0,120,self.filter_box.hide)
 
+    def place_photo_filters(self,*_):
+        stats=self.pages.currentWidget() is self.stats;bar=self.stats.scope_bar
+        if (self.filter_box.parentWidget() is bar)==stats:return
+        self.filter_anim.stop()
+        if stats:
+            bar.photo_slot.addWidget(self.filter_btn);bar.body.addWidget(self.filter_box)
+        else:
+            self.nav_bar.addWidget(self.filter_btn);self.work.layout().insertWidget(1,self.filter_box)
+        self.filter_btn.show();self.filter_box.setMaximumHeight(16777215)
+        self.filter_box.setVisible(self.filter_btn.isChecked())
+
+    def photo_conditions(self):
+        active=(["星级："+self.stars.currentText()] if self.stars.currentIndex()>0 else [])
+        active.extend(k+"："+w.currentText() for k,w in self.filters.items() if w.currentIndex()>0)
+        active.extend(cat+"："+v.replace("|"," › ") for cat,v in self.tag_filters.selection())
+        return tuple(active)
+
     def update_chrome(self):
         cur=self.pages.currentWidget();drill=cur is self.gallery and self.drill_ids is not None
         self.back_btn.setVisible(cur is self.gallery);self.back_btn.setText("返回统计" if drill else "返回片库")
@@ -318,9 +392,11 @@ class Window(QMainWindow,LibraryManagement):
                                 "片库  /  整理队列" if cur is self.gallery and self._quick else "片库  /  接触印样" if cur is self.gallery else "本地片库")
         active=self.stats_btn if cur is self.stats or drill else self.missing_btn if cur is self.gallery and self._quick=="missing" else self.dirty_btn if cur is self.gallery and self._quick=="dirty" else self.home_btn
         for b in (self.home_btn,self.stats_btn,self.missing_btn,self.dirty_btn):b.setChecked(b is active)
-        active_filters=([self.stars.currentText()] if self.stars.currentIndex()>0 else [])+[w.currentText() for w in self.filters.values() if w.currentIndex()>0]
-        active_filters.extend(cat+"："+val.replace("|"," › ") for cat,val in self.tag_filters.selection())
-        self.filter_btn.setText("筛选" if not active_filters else f"筛选 · {len(active_filters)}");self.filter_btn.setToolTip(" / ".join(active_filters) or "筛选照片")
+        active_filters=self.photo_conditions();stats=cur is self.stats
+        self.filter_btn.setText(("照片条件" if stats else "筛选")+(f" · {len(active_filters)}" if active_filters else ""))
+        self.filter_btn.setToolTip(" / ".join(active_filters) or "按星级、胶片和照片标签筛选")
+        mark(self.filter_btn,"scopeActive",stats and bool(active_filters))
+        if stats:self.stats.scope_bar.arrange()
 
     def go_back(self):
         if self.sheet.isVisible():self.sheet.leave();return
@@ -341,11 +417,15 @@ class Window(QMainWindow,LibraryManagement):
         self.clear_filters(False)
         self.open_gallery(title={"missing":"待补资料","dirty":"待写入"}[kind],quick=kind)
 
-    def clear_filters(self,refresh=True):
-        self.missing_field=None
+    def clear_photo_conditions(self,refresh=True):
         self.tag_filters.clear()
-        for w in [self.stars,*self.filters.values(),self.status_filter]:
+        for w in [self.stars,*self.filters.values()]:
             w.blockSignals(True);w.setCurrentIndex(0);w.blockSignals(False)
+        if refresh:self.refresh_page()
+
+    def clear_filters(self,refresh=True):
+        self.missing_field=None;self.clear_photo_conditions(False)
+        self.status_filter.blockSignals(True);self.status_filter.setCurrentIndex(0);self.status_filter.blockSignals(False)
         if refresh:self.refresh_page()
 
     def filtered(self,drafts,source=None):
@@ -370,13 +450,17 @@ class Window(QMainWindow,LibraryManagement):
         if current is self.stats:
             key=(self._rev,self.stars.currentData(),tuple(w.currentData() for w in self.filters.values()),self.tag_filters.selection())
             if key!=self._stats_key:
-                self.stats.set_data(self.rolls,self.filtered(False));self._stats_key=key
+                empty=() if self.stars.currentIndex() or self.tag_filters.selection() else (
+                    r["id"] for r in self.rolls if r["id"] not in self.by_roll and all(
+                        not w.currentIndex() or r[ROLL_FILTERS[k]]==w.currentData() for k,w in self.filters.items()))
+                self.stats.set_data(self.rolls,self.filtered(False),empty,self.photo_conditions());self._stats_key=key
         elif current is self.gallery:self.refresh_gallery()
         else:self.refresh_overview()
         self.update_chrome()
 
     def home(self):
         self.pages.reveal(self.overview,self.refresh_page,-1)
+        if self.folders.count():self.folders.setFocus()
 
     def show_stats(self):
         returning=self.pages.currentWidget() is self.gallery and self.drill_ids is not None
@@ -425,6 +509,14 @@ class Window(QMainWindow,LibraryManagement):
         self.drill_ids=set(ids) if ids is not None else None;self._quick=quick;self.missing_field=None;self._reset_scroll=True
         self.status_filter.blockSignals(True);self.status_filter.setCurrentIndex(self.status_filter.findData(quick or "all"));self.status_filter.blockSignals(False)
         self.pages.reveal(self.gallery,self.refresh_page)
+        if self.wall.count():self.wall.setFocus()
+
+    def grid_from_loupe(self):
+        if not self.grid_on:self.set_view(0)
+        self.loupe.leave(after=self.wall.setFocus)
+
+    def choose_photo_view(self,index):
+        self.set_view(index);self.wall.setFocus()
 
     def set_view(self,i):
         anchor=self.first_frame()
@@ -456,6 +548,7 @@ class Window(QMainWindow,LibraryManagement):
     def refresh_gallery(self,*args):
         if not hasattr(self,"wall") or not hasattr(self,"photos") or self.pages.currentWidget() is not self.gallery:return
         prior=set() if self._reset_scroll else set(self.ids());scroll=0 if self._reset_scroll else self.wall.verticalScrollBar().value()
+        current=None if self._reset_scroll else self.wall.currentIndex().data(Qt.UserRole)
         self._view_rev+=1;self._reset_scroll=False;self._zoom_anchor=None
         selection=self.wall.selectionModel();selection.blockSignals(True)
         st=self._quick or self.status_filter.currentData()
@@ -476,10 +569,11 @@ class Window(QMainWindow,LibraryManagement):
         elif st=="original_theme":visible=[p for p in frames if not labels(p,"主题")]
         elif st=="offline":visible=[p for p in frames if p["offline"]]
         self.wall.source.replace(visible);self.set_view(0 if self.grid_on else 1)
-        if prior:
+        if prior or current is not None:
             chosen=QItemSelection()
             for row,p in enumerate(visible):
                 if p["id"] in prior:idx=self.wall.index(row);chosen.select(idx,idx)
+                if p["id"]==current:selection.setCurrentIndex(self.wall.index(row),QItemSelectionModel.NoUpdate)
             selection.select(chosen,QItemSelectionModel.Select)
         empty=not self.wall.count();self.wall.setVisible(not empty);self.gallery_empty.setVisible(empty)
         if empty:
@@ -503,7 +597,9 @@ class Window(QMainWindow,LibraryManagement):
     def update_actions(self):
         ids=self.ids();dirty=any(pending(self.byid[i]) for i in ids)
         self.gcount.setText(f"已选 {len(ids)} / {self.wall.count()} 张" if ids else f"{self.wall.count()} 张照片")
-        self.pickhint.setVisible(not ids and self.wall.count()>0);self.edit_btn.setVisible(bool(ids));self.ai_btn.setVisible(len(ids)==1)
+        self.pickhint.setText(("E 看大图  ·  0–5 评分" if ids else "E 看大图  ·  拖动空白处可框选") if self.shortcut_hints else "双击看大图  ·  拖动空白处可框选")
+        self.pickhint.setVisible(self.wall.count()>0 and (not ids or self.shortcut_hints and self.width()>=1100))
+        self.edit_btn.setVisible(bool(ids));self.ai_btn.setVisible(len(ids)==1)
         self.discard_btn.setVisible(dirty);self.write_btn.setVisible(dirty)
         self.remove_photo_btn.setVisible(bool(ids))
 
@@ -556,6 +652,7 @@ class Window(QMainWindow,LibraryManagement):
             item=view.index(pos)
             if returning:
                 if len(self.ids())<=1:view.setCurrentIndex(item)
+                else:view.selectionModel().setCurrentIndex(item,QItemSelectionModel.NoUpdate)
                 view.scrollTo(item,QAbstractItemView.EnsureVisible)
             rect=view.visualRect(item).adjusted(5,5,-8,-8)
             if self.grid_on:rect=view.visualRect(item).adjusted(4,6,-4,-47)
@@ -572,6 +669,24 @@ class Window(QMainWindow,LibraryManagement):
         try:self.lib.stage_many(changes)
         except ValueError as e:QMessageBox.warning(self,"无法暂存",str(e));return
         self.reload();self.sheet.leave();self.toast.notify(f"{len(changes)} 张照片已暂存草稿")
+
+    def rate_photos(self,ids,score):
+        changes=photo_edits((self.byid[pid] for pid in ids),(),score,False)
+        if not changes:return
+        try:scores=self.lib.stage_many(changes)
+        except ValueError as e:QMessageBox.warning(self,"无法暂存评分",str(e));return
+        # Keep the already loaded catalog in sync without re-reading every original between keystrokes.
+        for pid,draft in scores.items():
+            p=self.byid[pid];dirty=pending(p);missing=bool(p["missing"])
+            p["pending_rating"]=draft;p["missing"]=missing_fields(p,self.rollmap[p["rid"]])
+            self.counts["dirty"]+=pending(p)-dirty;self.counts["missing"]+=bool(p["missing"])-missing
+        self._rev+=1;self.layout_rail()
+        if (self._quick or self.status_filter.currentData()) in ("dirty","missing","clean") or self.drill_ids is None and self.stars.currentIndex():
+            self.refresh_gallery()
+        else:
+            self._view_rev+=1;self.wall.viewport().update();self.update_actions()
+        if self.loupe.isVisible():self.loupe.load()
+        else:self.toast.notify(f"{len(changes)} 张照片 · "+(f"{score} 星" if score else "已清除评分"))
 
     def discard_drafts(self):
         ids=self.ids()
@@ -617,18 +732,18 @@ class Window(QMainWindow,LibraryManagement):
         self.run_job("正在本机比对已标主题的照片…",work,done)
 
     def roll_notes(self,rid=None,field=""):
-        r=self.rollmap[self.scope if rid is None else rid];d=QDialog(self);d.setWindowTitle("卷档案 · "+r["name"]);lay=QVBoxLayout(d)
-        lay.addWidget(label(r["name"],"sectionTitle"))
+        r=self.rollmap[self.scope if rid is None else rid];d=QDialog(self);d.setWindowTitle("卷档案 · "+r["name"]);d.resize(605,460);lay=QVBoxLayout(d)
+        caption=label(r["name"],"sectionTitle");caption.setWordWrap(True);lay.addWidget(caption)
         total=sum(p["rid"]==r["id"] for p in self.photos);lay.addWidget(label(f"本卷 {total} 张共用胶片资料；单张已标注的拍摄相机优先","muted"))
-        f=QFormLayout();lay.addLayout(f)
+        tabs=QTabWidget();lay.addWidget(tabs,1);info=QWidget();f=QFormLayout(info);tabs.addTab(info,"拍摄资料")
         month=QLineEdit(r["month"]);month.setPlaceholderText("YYYY-MM，未知可留空");f.addRow("已确认的拍摄月份",month)
         if r["hint"]:button(f,f"采用目录建议 {r['hint']}",lambda:month.setText(r["hint"]))
-        inferred=resolve(r["source_name"],aliases=marked_aliases(self.rolls))
+        aliases=marked_aliases(self.rolls);inferred=resolve(r["source_name"],aliases=aliases)
         fmt=Choice();fmt.setAccessibleName("胶片规格");fmt.addItems(["135","120"])
         if r["film_format"]=="待确认":fmt.setPlaceholderText("请选择");fmt.setCurrentIndex(-1)
         else:fmt.setCurrentText(r["film_format"])
         f.addRow("胶片规格",fmt)
-        models=set(BY_NAME)|{v["film_model"] for v in self.rolls if v["film_model"]}
+        models=set(BY_NAME)|set(self.studio_cfg["badges"])|{v["film_model"] for v in self.rolls if v["film_model"]}
         stock=Choice();stock.setEditable(True);stock.setAccessibleName("整卷胶卷型号");stock.addItem("");stock.addItems(sorted(models));stock.setCurrentText(r["model_override"])
         stock.lineEdit().setPlaceholderText(inferred["film_model"] or "例如：5207 除碳");f.addRow("胶卷型号",stock)
         kind=combo([("跟随型号 / 目录","")]+[(k,k) for k in KINDS]);kind.setCurrentIndex(max(0,kind.findData(r["kind_override"])));f.addRow("胶片大类",kind)
@@ -636,15 +751,31 @@ class Window(QMainWindow,LibraryManagement):
         cameras={v for p in self.photos for v in shooting_cameras(p,self.rollmap[p["rid"]],True)}
         camera=Choice();camera.setEditable(True);camera.setAccessibleName("整卷拍摄相机");camera.addItem("");camera.addItems(sorted(cameras));camera.setCurrentText(r["shooting_camera"])
         camera.lineEdit().setPlaceholderText("拍这卷底片用的相机，例如 Nikon F2");f.addRow("拍摄相机",camera)
-        process=QLineEdit(r["process"]);f.addRow("冲洗工艺",process)
-        method=combo([("未知",""),("扫描","扫描"),("相机翻拍","相机翻拍"),("其他","其他")]);method.setCurrentIndex(max(0,method.findData(r["method"])));f.addRow("数字化方式",method)
-        device=QLineEdit(r["device"]);device.setPlaceholderText("目录线索："+(r["device_hint"] or "无"));f.addRow("数字化设备",device)
-        sync=QCheckBox("同时将规格暂存到本卷照片（需另行写入元数据）");lay.addWidget(sync)
+        sync=QCheckBox("同时将规格暂存到本卷照片（需另行写入元数据）");f.addRow(sync)
+        cost_page=QWidget();cb=QVBoxLayout(cost_page);tabs.addTab(cost_page,"工艺与成本");cf=QFormLayout();cb.addLayout(cf)
+        auto="自动识别"
+        def entry(w):return "" if w.currentText()==auto else w.currentText().strip()
+        process=Choice();process.setEditable(True);process.addItems([auto,*PROCESSES]);process.setCurrentText(r["process"] or auto)
+        process.setAccessibleName("本卷冲洗工艺");process.lineEdit().setPlaceholderText("按卷名和胶卷型号自动识别");cf.addRow("冲洗工艺",process)
+        method=combo([("按卷名识别",""),("扫描","扫描"),("相机翻拍","相机翻拍"),("其他","其他")])
+        method.setCurrentIndex(max(0,method.findData(r["method"])));cf.addRow("数字化方式",method)
+        device=Choice();device.setEditable(True);device.addItems([auto,*(SCANNERS[k] for k in ("sp","noritsu","x5"))]);device.setCurrentText(r["device"] or auto)
+        device.setAccessibleName("本卷数字化设备");device.lineEdit().setPlaceholderText("按卷名识别，也可输入设备");cf.addRow("数字化设备",device)
+        cb.addSpacing(8);cb.addWidget(label("本卷价格","sectionTitle"));prices=RollPrices(r,self.studio_cfg);cb.addWidget(prices);cb.addStretch()
+        def update_quote(*_):
+            prices.row=dict(r,**resolve(r["source_name"],stock.currentText(),kind.currentData(),aliases))
+            prices.row.update(process=entry(process),method=method.currentData(),device=entry(device),film_format=fmt.currentText())
+            prices.refresh()
+        for edit in (fmt,stock,kind,process,method,device):edit.currentTextChanged.connect(update_quote)
+        if field=="成本":tabs.setCurrentIndex(1)
         lay.addWidget(label("保存到本地卷档案，不改写 JPG 元数据。","muted"));dialog_buttons(d,lay,"保存卷档案")
         if field in ("拍摄相机","胶片类型"):(camera if field=="拍摄相机" else stock).setFocus()
         if d.exec()==QDialog.Accepted:
             try:
-                self.lib.roll_notes(r["id"],month.text().strip(),process.text(),method.currentData(),device.text(),stock.currentText(),kind.currentData(),camera.currentText(),fmt.currentText())
+                if process.currentText()!=r["process"] and "D96" in process_tokens(process.currentText()) and prices.row["film_model"].removesuffix(REMOVED_SUFFIX)!=DOUBLE_X:
+                    raise ValueError("D96 仅用于 Kodak Double-X 5222，请核对本卷型号或工艺")
+                if sync.isChecked() and not fmt.currentText():raise ValueError("请先选择要暂存的胶片规格")
+                self.lib.roll_notes(r["id"],month.text().strip(),entry(process),method.currentData(),entry(device),stock.currentText(),kind.currentData(),camera.currentText(),fmt.currentText() or None,prices.overrides())
                 if sync.isChecked():
                     tag="胶片规格|"+fmt.currentText()
                     self.lib.stage_many({p["id"]:([tag],None,[t for t in effective_tags(p) if t.startswith(FORMAT_PREFIXES) and t!=tag]) for p in self.by_roll.get(r["id"],())})

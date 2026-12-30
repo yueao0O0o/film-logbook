@@ -1,14 +1,14 @@
 from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog,QDialogButtonBox,QFileDialog,QFormLayout,QInputDialog,QLineEdit,QMenu,QMessageBox)
-from .studio import Choice
+from .studio import Choice,icon
 
 
 class LibraryManagement:
     def install_add_menu(self):
-        menu=QMenu(self.add_btn);self.add_btn.setMenu(menu)
-        self.import_action=menu.addAction("从文件夹导入…",self.choose_folder)
-        menu.addAction("新建空白胶卷…",self.create_roll)
+        menu=QMenu(self.add_btn);self.add_btn.setMenu(menu);menu.setMinimumWidth(207)
+        self.import_action=menu.addAction(icon("folder","accent"),"从文件夹导入…",self.choose_folder)
+        menu.addAction(icon("newroll","accent"),"新建空白胶卷…",self.create_roll)
 
     def create_roll(self):
         if self.busy_library():return

@@ -132,11 +132,11 @@ class Pictures(QObject):
     def cancel_detail(self):
         self.cancelled.set();self.detail_pool.clear();self.detail_token+=1
 
-    def request_detail(self,p,bounds):
+    def request_detail(self,p,bounds,with_preview=True):
         self.cancel_detail();token=self.detail_token;stop=self.cancelled=Event()
         def work():
             path=self.library.thumb(p["id"])
-            if not stop.is_set() and path.is_file():
+            if with_preview and not stop.is_set() and path.is_file():
                 preview=read_image(path,(960,960))
                 if not preview.isNull() and not stop.is_set():self.mail.detail.emit(token,preview,False)
             if not stop.is_set() and not p["offline"]:

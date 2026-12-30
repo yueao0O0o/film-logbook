@@ -1,5 +1,6 @@
 """Native visual primitives shared by the gallery, loupe and statistics."""
 import os
+import base64
 import subprocess
 import sys
 from functools import lru_cache
@@ -9,7 +10,7 @@ from PySide6.QtGui import (QColor, QFont, QFontDatabase, QIcon, QIconEngine, QPa
                            QPainterPath, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QComboBox, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QListView, QListWidget,
-                               QPushButton, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
+                               QPushButton, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionButton, QWidget)
 from .stocks import BY_NAME,REMOVED_SUFFIX
 from . import appearance
 from .appearance import theme
@@ -67,6 +68,11 @@ PATHS={
     "tag":'<path d="M3 4h8l10 10-7 7L3 10z"/><circle cx="8" cy="8" r="1"/>',
     "draft":'<path d="M4 20l5-1L20 8l-4-4L5 15zM14 6l4 4"/>',
     "plus":'<path d="M12 4v16M4 12h16"/>',
+    "newroll":'<rect x="3" y="5" width="13" height="15" rx="3"/><path d="M6 5V3h7v2M3 10h13M3 16h8m8-7v8m-4-4h8"/>',
+    "folder":'<path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    "ledger":'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h3m3 0h2m-8 4h3m3 0h2"/>',
+    "calendar":'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 4h3m3 0h3"/>',
+    "reset":'<path d="M4 10a8 8 0 1 1 1.8 7.4M4 4v6h6"/>',
     "arrow":'<path d="M4 12h15m-6-6 6 6-6 6"/>',
     "back":'<path d="M20 12H5m6 6-6-6 6-6"/>',
     "chevron":'<path d="m9 5 7 7-7 7"/>',
@@ -122,12 +128,42 @@ def icon(name,color="muted",size=18):
     return QIcon(ThemeGlyph(name,color,size))
 
 
-def action(text,slot=None,glyph=None,tone=None,color=None):
-    b=QPushButton(text);b.setCursor(Qt.PointingHandCursor)
+def action(text,slot=None,glyph=None,tone=None,color=None,button_class=QPushButton):
+    b=button_class(text);b.setCursor(Qt.PointingHandCursor)
     if glyph:b.setIcon(icon(glyph,color or ("on_primary" if tone=="primary" else "muted")));b.setIconSize(QSize(17,17))
     if tone:b.setProperty("tone",tone)
     if slot:b.clicked.connect(lambda _=False:slot())
     return b
+
+
+def draw_caret(p,x,y,up,color):
+    d=-1 if up else 1
+    path=QPainterPath(QPointF(x-3.5,y-1.6*d));path.lineTo(x,y+2*d);path.lineTo(x+3.5,y-1.6*d)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor(color),1.65,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin));p.drawPath(path)
+
+
+class RailMenuButton(QPushButton):
+    def paintEvent(self,e):
+        p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
+        opt=QStyleOptionButton();self.initStyleOption(opt);opt.text="";opt.icon=QIcon()
+        self.style().drawControl(QStyle.CE_PushButton,opt,p,self)
+        add=self.objectName()=="addRoll";x=10 if self.text() else (self.width()-25)/2;y=self.height()/2
+        if add:rounded(p,QRectF(x,y-12.5,25,25),6,"#f9dcc1" if self.isEnabled() else "#7f8278")
+        self.icon().paint(p,QRectF(x+(3 if add else 2),y-9.5,19,19).toRect())
+        if self.text():
+            ink="#38291f" if add else "#d6dbd2"
+            textline(p,QRectF(x+32,0,self.width()-x-58,self.height()),self.text(),ink,13,QFont.DemiBold if add else QFont.Normal)
+            draw_caret(p,self.width()-15,y,self.menu().isVisible(),"#6b4a32" if add else "#bdc6bc")
+        p.end()
+
+
+class MenuChoiceButton(QPushButton):
+    def paintEvent(self,e):
+        super().paintEvent(e);p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
+        x=self.width()-15;y=self.height()/2;opened=self.isDown() or bool(self.menu() and self.menu().isVisible());c=theme()
+        rounded(p,QRectF(x-9,y-8,18,16),5,c.selected if opened else c.alternate)
+        draw_caret(p,x,y,opened,c.accent if opened else c.muted);p.end()
 
 
 class ChoiceRows(QStyledItemDelegate):
@@ -136,18 +172,21 @@ class ChoiceRows(QStyledItemDelegate):
 
     def sizeHint(self,opt,index):
         size=super().sizeHint(opt,index)
-        return QSize(size.width()+40,max(32,size.height()+6))
+        return QSize(size.width()+49,max(35,size.height()+8))
 
     def paint(self,p,opt,index):
         c=theme();rect=opt.rect.adjusted(2,1,-2,-1)
         current=index.row()==self.choice.currentIndex() and index.data()==self.choice.currentText()
         hot=opt.state & (QStyle.State_Selected|QStyle.State_MouseOver)
         p.save();p.setRenderHint(QPainter.Antialiasing)
-        if hot or current:rounded(p,QRectF(rect),5,c.hover if hot and not current else c.selected)
-        text=rect.adjusted(9,0,-29,0);decoration=index.data(Qt.DecorationRole)
+        if hot or current:rounded(p,QRectF(rect),6,c.hover if hot and not current else c.brush)
+        if current:rounded(p,QRectF(rect.left()+3,rect.center().y()-6,2.5,12),1.2,c.accent)
+        text=rect.adjusted(11,0,-30,0);decoration=index.data(Qt.DecorationRole)
         if isinstance(decoration,QIcon) and not decoration.isNull():
             decoration.paint(p,text.left(),text.center().y()-9,22,18);text.adjust(28,0,0,0)
-        p.setPen(QColor(c.on_selected if current else c.ink));p.setFont(opt.font)
+        face=QFont(opt.font)
+        if current:face.setWeight(QFont.DemiBold)
+        p.setPen(QColor(c.accent if current else c.ink));p.setFont(face)
         p.drawText(text,Qt.AlignVCenter|Qt.AlignLeft,opt.fontMetrics.elidedText(str(index.data() or ""),Qt.ElideRight,text.width()))
         if current:icon("check","accent",15).paint(p,rect.right()-21,rect.center().y()-7,15,15)
         p.restore()
@@ -175,10 +214,9 @@ class Choice(QComboBox):
 
     def paintEvent(self,event):
         super().paintEvent(event);p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
-        x=self.width()-12;y=self.height()/2
-        d=-1 if self.view().isVisible() else 1
-        path=QPainterPath(QPointF(x-3.5,y-1.5*d));path.lineTo(x,y+2*d);path.lineTo(x+3.5,y-1.5*d)
-        p.setPen(QPen(QColor(theme().accent if d<0 else theme().muted),1.5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin));p.drawPath(path);p.end()
+        opened=self.view().isVisible();c=theme();x=self.width()-15;y=self.height()/2
+        rounded(p,QRectF(x-9,y-8,18,16),5,c.selected if opened else c.alternate)
+        draw_caret(p,x,y,opened,c.accent if opened else c.muted);p.end()
 
 
 class Tween:
@@ -280,16 +318,43 @@ def textline(p,rect,text,color,px,weight=QFont.Normal,align=Qt.AlignLeft|Qt.Alig
     p.drawText(area,align,text)
 
 
-@lru_cache(maxsize=80)
+_badges={}
+
+
+def set_stock_badges(badges):
+    global _badges
+    _badges=badges;stock_icon.cache_clear()
+
+
+def badge_style(model):
+    return _badges.get(model) or _badges.get(model.removesuffix(REMOVED_SUFFIX),{})
+
+
+@lru_cache(maxsize=160)
 def stock_icon(model):
+    return render_stock_icon(model,badge_style(model))
+
+
+def render_stock_icon(model,style):
     treated=model.endswith(REMOVED_SUFFIX);s=BY_NAME.get(model.removesuffix(REMOVED_SUFFIX))
-    if not s:return QIcon()
+    if style.get("image"):
+        pix=QPixmap()
+        if pix.loadFromData(base64.b64decode(style["image"]),"PNG"):return QIcon(pix)
+    if not s and not style:return QIcon()
+    color=style.get("color") or (s.color if s else "#617462")
+    badge=style.get("text") or (s.badge if s else model[:5])
     pix=QPixmap(96,76);pix.fill(Qt.transparent);p=QPainter(pix);p.setRenderHint(QPainter.Antialiasing)
     rounded(p,QRectF(11,3,53,10),4,"#373c36");rounded(p,QRectF(5,11,75,60),9,"#30362e")
-    rounded(p,QRectF(6,18,73,44),6,s.color)
+    rounded(p,QRectF(6,18,73,44),6,color)
     rounded(p,QRectF(77,24,16,41),2,"#6e4d36")
     for y in (27,39,51):rounded(p,QRectF(84,y,6,5),1,"#e2cfaa")
-    textline(p,QRectF(8,18,69,29 if treated else 39),s.badge,"#ffffff",19 if len(s.badge)>4 else 23,QFont.Bold,Qt.AlignCenter,scaled=False)
+    ink="#22261e" if QColor(color).lightnessF()>.64 else "#ffffff"
+    px=23
+    while px>8:
+        p.setFont(font(px,QFont.Bold,scaled=False))
+        if p.fontMetrics().horizontalAdvance(badge)<=67:break
+        px-=1
+    textline(p,QRectF(8,18,69,29 if treated else 39),badge,ink,px,QFont.Bold,Qt.AlignCenter,scaled=False)
     if treated:
         strip=QRectF(7,47,70,15);rounded(p,strip,2,"#f7e1b6")
         textline(p,strip,"除碳","#473a26",12,QFont.Bold,Qt.AlignCenter,scaled=False)
@@ -445,7 +510,9 @@ class TilePainter(QStyledItemDelegate):
                 date_text=data["date"] if right else data["date"]+"　·　"+data["caption"]
                 textline(p,date,date_text,c.muted,12,align=(Qt.AlignRight if right else Qt.AlignLeft)|Qt.AlignVCenter)
                 stock_y=y+(29 if right else 42)
-                textline(p,QRectF(x,stock_y,name_width,20),data["stock"] or "型号待补",c.accent,12,QFont.Medium)
+                badge=stock_icon(data["film_icon"]);offset=0 if badge.isNull() else 29
+                if offset:badge.paint(p,QRectF(x,stock_y,25,20).toRect())
+                textline(p,QRectF(x+offset,stock_y,name_width-offset,20),data["stock"] or "型号待补",c.accent,12,QFont.Medium)
                 if right:textline(p,QRectF(x+name_width+4,stock_y,169,20),data["caption"],c.muted,11,align=Qt.AlignRight|Qt.AlignVCenter)
             elif portrait:
                 image=QRectF(rect.x()+7,rect.y()+7,rect.width()*.46,rect.height()-14)

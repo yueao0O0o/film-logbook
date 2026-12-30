@@ -117,7 +117,7 @@ def normalize(name):
 def classify(text):
     # Labs also join dates and scanner names directly to the stock, e.g. 202410Kodak5222SP3000.
     text=re.sub(r"^((?:19|20)\d\d(?:0[1-9]|1[0-2]))(?=[a-z])",r"\1 ",text)
-    text=re.sub(r"(?<=[a-z0-9])(?=(?:sp\s*3000|noritsu|hasselblad|frontier|nikon|sony)(?![a-z]))"," ",text)
+    text=re.sub(r"(?<=[a-z0-9])(?=(?:sp\s*3000|h[ns]\s*1800|x5|noritsu|hasselblad|frontier|nikon|sony)(?![a-z]))"," ",text)
     text=FAMILY_TOKEN.sub(correct_family,text)
     spans=[(s,m.start(),m.end()) for s,pat in MATCHERS for m in pat.finditer(text)]
     # In "乐凯 C200" the full brand/model wins over bare "C200". Two separate stocks stay ambiguous.

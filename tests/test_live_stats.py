@@ -14,6 +14,7 @@ from desktop.stat_controls import ChartSwitch
 from desktop.catalog import Catalog
 from desktop.panel_editor import PanelEditor
 from desktop.stat_controls import RollPicker
+from desktop.stat_scope import MonthRangeDialog
 from desktop.timeline import month_num
 from desktop.window import Window
 from film_desktop import application
@@ -67,17 +68,17 @@ class LiveStatsTests(unittest.TestCase):
 
     def test_overview_scope_intersects_live_tag_ancestors_and_rolls_outside_scope_remain_selectable(self):
         w,s=self.w,self.s;self.assertIn("6 张照片 · 3 卷",s.quantity.summary.text())
-        self.select_rolls(s.roll_btn,[1]);self.assertIn("3 张照片 · 1 卷",s.quantity.summary.text())
+        self.select_rolls(s.scope_bar.roll_btn,[1]);self.assertIn("3 张照片 · 1 卷",s.quantity.summary.text())
         w.filter_btn.click();camera=w.tag_filters.choices["拍摄机器"]
         self.assertIn("型号",w.tag_filters.choices);self.assertIsNot(w.tag_filters.choices["型号"],w.filters["型号"])
         camera.setCurrentIndex(camera.findData("尼康"))
         self.assertEqual([p["id"] for p in s.visible_photos],[11,13])
-        self.select_rolls(s.roll_btn,[2],cancel=True);self.assertEqual(s.overview_view["roll_ids"],[1])
+        self.select_rolls(s.scope_bar.roll_btn,[2],cancel=True);self.assertEqual(s.overview_view["roll_ids"],[1])
         camera.setCurrentIndex(camera.findData("尼康|F2"));self.assertEqual([p["id"] for p in s.visible_photos],[11])
-        self.select_rolls(s.roll_btn,[2]);self.assertEqual([p["id"] for p in s.visible_photos],[21])
+        self.select_rolls(s.scope_bar.roll_btn,[2]);self.assertEqual([p["id"] for p in s.visible_photos],[21])
         camera.setCurrentIndex(camera.findData("佳能"));self.assertIn("0 张照片 · 0 卷",s.quantity.summary.text())
-        self.select_rolls(s.roll_btn,None);self.assertEqual([p["id"] for p in s.visible_photos],[12,31])
-        self.select_rolls(s.roll_btn,[]);w.clear_filters();self.assertIn("0 张照片 · 0 卷",s.quantity.summary.text())
+        self.select_rolls(s.scope_bar.roll_btn,None);self.assertEqual([p["id"] for p in s.visible_photos],[12,31])
+        self.select_rolls(s.scope_bar.roll_btn,[]);w.clear_filters();self.assertIn("0 张照片 · 0 卷",s.quantity.summary.text())
         w.open_gallery();self.assertEqual(w.wall.count(),6)
         w.show_stats();self.assertEqual(Catalog(self.lib.root).overview_view()["roll_ids"],[])
 
@@ -90,7 +91,7 @@ class LiveStatsTests(unittest.TestCase):
             QTest.mouseClick(card.switch.buttons[chart],Qt.LeftButton);QTest.qWait(5)
             images.append(plot.grab().toImage());self.assertIs(card.plot,plot);self.assertIs(plot.rows,rows)
             self.assertEqual((plot.spec["dimension"],plot.spec["metric"],plot.spec["chart"]),("place","n",chart))
-            self.assertTrue(s.plot.isVisible() and plot.isVisible());self.assertTrue(s.reset.isVisible())
+            self.assertTrue(s.plot.isVisible() and plot.isVisible());self.assertTrue(s.scope_bar.reset.isVisible())
             path=next(path for path,i in reversed(plot.shapes) if i==0)
             QTest.mouseClick(plot,Qt.LeftButton,pos=path.boundingRect().center().toPoint())
             self.assertEqual(w.drill_ids,{11,13});w.go_back()
@@ -159,7 +160,7 @@ class LiveStatsTests(unittest.TestCase):
         QTest.mousePress(plot,Qt.LeftButton,pos=a);QTest.mouseMove(plot,b);QTest.mouseRelease(plot,Qt.LeftButton,pos=b)
         self.assertEqual(s.span,(month_num("2025-01"),month_num("2025-02")))
         self.assertIn("5 张照片 · 2 卷",s.quantity.summary.text())
-        s.reset.click();s.set_overview(roll_ids=[3]);plot.grab()
+        s.scope_bar.reset.click();s.set_overview(roll_ids=[3]);plot.grab()
         self.assertEqual([(p.label,len(p.rows)) for p in plot.periods],[("月份未知",1)])
         self.assertIsNone(plot.brushed_indices(*plot.calendar_edges()))
         s.set_range((month_num("2025-01"),)*2);plot.grab()
@@ -260,28 +261,30 @@ class LiveStatsTests(unittest.TestCase):
         reopened.deleteLater();s.deleteLater()
 
     def test_new_panel_preview_live_switch_and_independent_saved_scope(self):
-        w,s=self.w,self.s;self.select_rolls(s.roll_btn,[3])
+        w,s=self.w,self.s;self.select_rolls(s.scope_bar.roll_btn,[3])
         def create(d):
-            self.assertIsNone(d.roll_ids);self.assertIn("3 卷 · 6 张",d.message.text())
+            self.assertIsNone(d.roll_ids);self.assertIn("1 卷 · 1 张",d.message.text())
             self.assertNotIn("看什么指标",[w.text() for w in d.findChildren(QLabel)])
             self.assertFalse(d.findChildren(ChartSwitch))
             d.name.setText("双卷相机");self.select_rolls(d.roll_btn,[1,2])
-            self.assertIn("2 卷 · 5 张",d.message.text());self.assertEqual(d.dim.currentData(),"model");d.save()
+            self.assertIn("0 卷 · 0 张",d.message.text());self.assertEqual(d.dim.currentData(),"model");d.save()
         self.modal(s.new_btn,PanelEditor,create)
         pid=s.panel_select.currentData();self.assertIsNotNone(pid);v=s.custom
         self.assertEqual((v.chart.spec["chart"],v.measure.currentData()),("bar","n"))
+        self.assertEqual(v.totals["n"],0);self.assertIn("面板限定 2 卷",v.conditions.text())
+        self.select_rolls(s.scope_bar.roll_btn,None)
         v.measure.setCurrentIndex(v.measure.findData("average"))
         for style,dim,metric in (("pie","model","n"),("rank","model","average"),("bar","model","average"),("line","month","average")):
             v.switch.buttons[style].click();self.assertEqual((v.chart.spec["dimension"],v.chart.spec["metric"]),(dim,metric))
             self.assertEqual(v.measure.currentData(),metric)
             self.assertEqual((v.totals["n"],v.totals["rolls"]),(5,2))
-        self.select_rolls(v.roll_btn,[2]);self.assertEqual(v.totals["n"],2)
+        self.select_rolls(s.scope_bar.roll_btn,[2]);self.assertEqual(v.totals["n"],2)
         prior=Catalog(self.lib.root).panels()[0]["spec"]
-        self.assertEqual((prior["chart"],prior["dimension"],prior["metric"],prior["roll_ids"]),("line","model","average",[2]))
+        self.assertEqual((prior["chart"],prior["dimension"],prior["metric"],prior["roll_ids"]),("line","model","average",[1,2]))
         with self.lib.db() as c:
             raw=json.loads(c.execute("SELECT spec FROM stat_panel WHERE id=?",(pid,)).fetchone()[0])
         self.assertEqual((raw["chart"],raw["dimension"]),("line","month"))
-        s.load_panels();self.assertIn("1 张照片 · 1 卷",s.quantity.summary.text())
+        s.load_panels();self.assertIn("2 张照片 · 1 卷",s.quantity.summary.text())
         s.load_panels(pid);self.assertTrue(v.switch.buttons["line"].isChecked());self.assertEqual(v.totals["n"],2)
         v.switch.buttons["pie"].click();v.measure.setCurrentIndex(v.measure.findData("rate"))
         self.assertEqual((v.chart.spec["chart"],v.measure.currentData()),("bar","rate"))
@@ -299,7 +302,7 @@ class LiveStatsTests(unittest.TestCase):
         self.assertEqual(src.index(0,src.keys.index("average")).data(),"—");w.clear_filters()
         card.measure.setCurrentIndex(card.measure.findData("five"));card.switch.buttons["line"].click()
         self.assertEqual(quantity.dimension.currentData(),"model");self.assertEqual(self.lib.overview_view()["score_chart"],"line")
-        self.select_rolls(s.roll_btn,[2]);self.assertEqual(card.rows,[]);s.set_range(None)
+        self.select_rolls(s.scope_bar.roll_btn,[2]);self.assertEqual(card.rows,[]);s.set_range(None)
         tag=w.tag_filters.choices["地点"];tag.setCurrentIndex(tag.findData("香港"));self.assertEqual(card.rows[0]["plot_ids"],[22])
         card.plot.grab();QTest.mouseClick(card.plot,Qt.LeftButton,pos=card.plot.shapes[0][0].boundingRect().center().toPoint())
         self.assertEqual(w.drill_ids,{22})
@@ -407,37 +410,59 @@ class LiveStatsTests(unittest.TestCase):
             c.execute("UPDATE roll SET month='2024-12' WHERE id=1");c.execute("UPDATE roll SET month='2025-01' WHERE id=2")
             c.execute("INSERT INTO roll(id,path,name) VALUES(4,'test-4','202502 街拍 800T')")
             c.execute("INSERT INTO photo(id,rid,name,rating,hier,flat) VALUES(41,4,'1.jpg',5,'[]','[]')")
-        def pick(button,year,month):
-            errors=[]
-            def select():
-                try:
-                    self.assertTrue(button.menu().isVisible())
-                    button.year.setCurrentIndex(button.year.findData(year))
-                    QTest.mouseClick(button.months[month-1],Qt.LeftButton)
-                except BaseException as exc:errors.append(exc);button.menu().hide()
-            QTimer.singleShot(10,select);QTest.mouseClick(button,Qt.LeftButton);QTest.qWait(15)
-            if errors:raise errors[0]
+        def pick(d,year,month):
+            d.year.setCurrentIndex(d.year.findData(year));QTest.mouseClick(d.months[month-1],Qt.LeftButton)
         w.reload();self.assertFalse(s.findChildren(QCalendarWidget));self.assertFalse(s.findChildren(QDateEdit))
-        pick(s.start_month,2025,2);pick(s.end_month,2024,12)
-        self.assertFalse(s.apply_months.isEnabled());self.assertIsNone(s.span)
-        s.reset.click();self.assertTrue(s.apply_months.isEnabled());self.assertIsNone(s.span)
-        self.assertEqual(s.input_range(),(month_num("2024-12"),month_num("2025-02")))
-        pick(s.start_month,2024,12);pick(s.end_month,2025,1);s.apply_months.click()
+        btn=s.scope_bar.month_btn;self.assertEqual(btn.text(),"全部月份")
+        def invalid(d):
+            pick(d,2025,2);pick(d,2024,12);self.assertFalse(d.apply_btn.isEnabled());self.assertIsNone(s.span);d.reject()
+        self.modal(btn,MonthRangeDialog,invalid);self.assertEqual(btn.text(),"全部月份")
+        def valid(d):
+            self.assertIsNone(d.start);pick(d,2024,12);pick(d,2025,1);self.assertTrue(d.apply_btn.isEnabled());d.apply_btn.click()
+        self.modal(btn,MonthRangeDialog,valid);self.assertEqual(btn.text(),"2024-12 至 2025-01")
         wanted={11,12,13,21,22}
         self.assertEqual({p["id"] for p in s.visible_photos},wanted)
         for card in (s.quantity,s.scores):self.assertEqual({i for r in card.rows for i in r["ids"]},wanted)
         s.plot.grab();self.assertEqual({i for _,_,ids in s.plot.markers for i in ids},wanted)
         pid=self.lib.save_panel(None,"按月",dict(fresh(),dimension="month"));s.load_panels(pid)
-        self.assertTrue(s.start_month.isVisible());self.assertEqual(s.custom.totals["n"],5)
+        self.assertTrue(btn.isVisible());self.assertEqual(s.custom.totals["n"],5)
         row=s.custom.rows[-1];s.custom.chart.drill.emit(row["label"],row["plot_ids"]);self.assertEqual(w.drill_ids,{21,22});w.go_back()
         def check_editor(d):
             self.assertIn("2 卷 · 5 张",d.message.text());d.reject()
         self.modal(s.new_btn,PanelEditor,check_editor)
         s.load_panels();n=month_num("2025-02");s.plot.brushed.emit((n,n))
-        self.assertEqual(s.input_range(),(n,n));self.assertEqual(s.start_month.text(),"2025-02")
+        self.assertEqual(s.span,(n,n));self.assertEqual(btn.text(),"2025-02")
         s.load_panels(pid);self.assertEqual(s.custom.totals["n"],1);s.hints.setChecked(False);self.assertEqual(s.custom.totals["n"],0)
         reopened=type(s)(Catalog(self.lib.root));reopened.set_data(w.rolls,w.photos);self.assertEqual(reopened.span,(n,n));reopened.deleteLater()
-        s.reset.click();self.assertEqual(s.custom.totals["n"],7);self.assertIsNone(self.lib.overview_view()["month_range"])
+        self.modal(btn,MonthRangeDialog,lambda d:d.presets["all"].click())
+        self.assertEqual(s.custom.totals["n"],7);self.assertIsNone(self.lib.overview_view()["month_range"])
+
+    def test_global_toolbar_search_presets_reset_and_photo_drill_share_one_scope(self):
+        from desktop.panels import fresh
+        w,s=self.w,self.s;bar=s.scope_bar
+        self.assertTrue(bar.isAncestorOf(w.filter_btn));self.assertIs(w.filter_box.parentWidget(),bar)
+        self.assertFalse(bar.reset.isEnabled())
+        def match_stock(d):
+            d.search.setText("VISION3");d.matches.click();self.assertEqual(d.selection(),[1,2]);d.accept()
+        self.modal(bar.roll_btn,RollPicker,match_stock)
+        w.filter_btn.click();tag=w.tag_filters.choices["地点"];tag.setCurrentIndex(tag.findData("香港"))
+        self.modal(bar.month_btn,MonthRangeDialog,lambda d:d.presets["latest"].click())
+        self.assertEqual((bar.month_btn.text(),bar.count.text()),("2024-08","命中 1 卷 · 1 张"))
+        self.assertEqual(([p["id"] for p in s.visible_photos],s.cost.entries[0]["ids"]),([22],[22]))
+        self.assertEqual({i for r in s.quantity.rows for i in r["ids"]},{22})
+        self.assertEqual({i for r in s.scores.rows for i in r["ids"]},{22})
+        s.cost.drill.emit("胶卷成本",[22]);self.assertEqual(w.drill_ids,{22});self.assertFalse(bar.isAncestorOf(w.filter_btn))
+        w.go_back();self.assertTrue(w.filter_box.isVisible());self.assertTrue(bar.isAncestorOf(w.filter_btn));self.assertEqual(tag.currentData(),"香港")
+        self.modal(bar.month_btn,MonthRangeDialog,lambda d:d.presets["three"].click())
+        self.assertEqual(s.span,(month_num("2024-06"),month_num("2024-08")));self.assertEqual(bar.count.text(),"命中 2 卷 · 3 张")
+        self.modal(bar.month_btn,MonthRangeDialog,lambda d:d.presets["all"].click())
+        self.assertIsNone(s.span);self.assertEqual(self.lib.overview_view()["roll_ids"],[1,2]);self.assertEqual(tag.currentData(),"香港")
+        panel=self.lib.save_panel(None,"仅第一卷",dict(fresh(),roll_ids=[1]));s.load_panels(panel)
+        self.assertEqual(s.custom.totals["n"],2);bar.reset.click()
+        self.assertIsNone(s.span);self.assertIsNone(s.overview_view["roll_ids"]);self.assertFalse(w.photo_conditions())
+        self.assertEqual(bar.count.text(),"命中 3 卷 · 6 张");self.assertEqual(s.custom.totals["n"],3)
+        self.assertEqual(self.lib.panels()[0]["spec"]["roll_ids"],[1]);self.assertFalse(bar.reset.isEnabled())
+        w.home();self.assertTrue(w.filter_box.isVisible());self.assertFalse(bar.isAncestorOf(w.filter_btn))
 
     def test_manual_timeline_height_drag_minimum_reset_and_persistence(self):
         from desktop.panels import TIMELINE_MIN_HEIGHT

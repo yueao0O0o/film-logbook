@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QWidget
 from .appearance import theme
 from .chart_scale import SINGLE_ROLL,axis_range,month_num,month_text,period_name
 from .stocks import BY_NAME,REMOVED_SUFFIX
-from .studio import stock_icon,textline
+from .studio import badge_style,stock_icon,textline
 
 
 LAYERS={"average":("均分","accent"),"n":("张数","frames"),"rolls":("卷数","rolls")}
@@ -53,6 +53,8 @@ def period_rows(rolls,step):
 
 def stock_color(model):
     if not model:return theme().muted
+    custom=badge_style(model).get("color")
+    if custom:return custom
     seed=crc32(model.encode());night=theme().mode=="dark"
     hue=STOCK_HUES.get(model.removesuffix(REMOVED_SUFFIX),seed%360)+(53 if model.endswith(REMOVED_SUFFIX) else 0)
     return QColor.fromHsv(hue%360,(105 if night else 135)+(seed>>9)%45,(184 if night else 134)+(seed>>16)%45).name()

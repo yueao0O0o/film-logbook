@@ -1,7 +1,7 @@
 from PySide6.QtCore import Qt,Signal
 from PySide6.QtWidgets import QFrame,QGridLayout,QHBoxLayout,QScrollArea,QSizePolicy,QWidget
 
-from .studio import Choice,label
+from .studio import Choice,action,label
 from .catalog import effective_tags
 
 
@@ -16,6 +16,36 @@ def tag_index(photos,drafts=False):
             for n in range(2,len(parts)+1):
                 branch.setdefault("|".join(parts[1:n]),set()).add(p["id"])
     return index
+
+
+class PhotoFilterFields(QWidget):
+    """Keep each field label with its selector as the available width changes."""
+    def __init__(self,fields,clear):
+        super().__init__();self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed);self.mode=None;self.cells=[]
+        self.grid=QGridLayout(self);self.grid.setContentsMargins(0,0,0,0);self.grid.setSpacing(6)
+        for name,choice in fields:
+            cell=QWidget();row=QHBoxLayout(cell);row.setContentsMargins(0,0,0,0);row.setSpacing(5)
+            row.addWidget(label(name,"muted"));row.addWidget(choice,1);self.cells.append(cell)
+            choice.setAccessibleName("照片条件："+name);choice.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
+        self.clear=action("清除照片条件",clear,tone="quiet");self.arrange()
+
+    def arrange(self):
+        widths=[c.sizeHint().width() for c in self.cells];gap=self.grid.spacing();clear=self.clear.sizeHint().width()
+        pair=max(widths[::2])+max(widths[1::2])+gap
+        if self.width()>=sum(widths)+4*gap+clear:cols,beside=4,True
+        elif self.width()>=pair:cols,beside=2,self.width()>=pair+gap+clear
+        else:cols,beside=1,False
+        if self.mode==(cols,beside):return
+        self.mode=(cols,beside)
+        for w in (*self.cells,self.clear):self.grid.removeWidget(w)
+        for i in range(5):self.grid.setColumnStretch(i,int(i<cols))
+        for i,w in enumerate(self.cells):self.grid.addWidget(w,i//cols,i%cols)
+        rows=len(self.cells)//cols
+        if beside:self.grid.addWidget(self.clear,0,cols,rows,1,Qt.AlignRight|Qt.AlignVCenter)
+        else:self.grid.addWidget(self.clear,rows,0,1,cols,Qt.AlignRight)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event);self.arrange()
 
 
 class TagFilters(QScrollArea):

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PIL import Image
-from PySide6.QtCore import QAbstractAnimation, QPoint, QSettings, Qt, QTimer
+from PySide6.QtCore import QAbstractAnimation, QItemSelectionModel, QPoint, QSettings, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialogButtonBox, QLabel, QListView, QMessageBox
 
@@ -16,6 +16,7 @@ from desktop.catalog import Catalog, detail_values
 from desktop.panels import fresh
 from desktop.timeline import month_num
 from desktop.studio import Choice, META
+from desktop.shortcuts import HINT_PREF,ShortcutGuide
 from desktop.window import Window
 from film_desktop import application
 
@@ -61,6 +62,50 @@ class StudioTests(unittest.TestCase):
                     (28,3,["胶卷|实验青","主题|建筑","地点|广州","相机|F4"])):
                 c.execute("UPDATE photo SET listed=1,rating=?,hier=? WHERE id=?",(score,json.dumps(tags),pid))
         self.w.reload();press(self.w.missing_btn)
+
+    def test_rating_keys_preserve_active_selection_and_use_existing_drafts(self):
+        w=self.w;wall=w.wall
+        self.lib.stage([1],["主题|保留的草稿"]);w.reload();w.folders.setCurrentRow(0)
+        QTest.keyClick(w.folders,Qt.Key_Return);self.assertTrue(wall.hasFocus())
+        w.choose_photo_view(1);wall.setCurrentIndex(wall.index(0))
+        wall.selectionModel().select(wall.index(1),QItemSelectionModel.Select)
+        with patch.object(self.lib,"snapshot",side_effect=AssertionError("rating should only update the affected records")):
+            QTest.keyClick(wall,Qt.Key_5);self.assertEqual([w.byid[i]["pending_rating"] for i in (1,2)],[5,5])
+            QTest.keyClick(wall,Qt.Key_E);v=w.loupe;self.assertTrue(v.isVisible());self.assertEqual(v.seq[v.index],1)
+            QTest.keyClick(v,Qt.Key_Right);QTest.keyClick(v,Qt.Key_0);QTest.keyClick(v,Qt.Key_3,Qt.ControlModifier)
+            self.assertEqual([w.byid[i]["pending_rating"] for i in (1,2)],[5,0]);self.assertIn("评分",w.byid[2]["missing"])
+            QTest.keyClick(v,Qt.Key_4);self.assertNotIn("评分",w.byid[2]["missing"])
+            QTest.keyClick(v,Qt.Key_G);self.assertTrue(w.grid_on and wall.hasFocus());self.assertFalse(v.isVisible())
+        self.assertEqual(set(w.ids()),{1,2});self.assertEqual(wall.currentIndex().data(Qt.UserRole),2)
+        saved=self.lib.snapshot()[1];self.assertEqual((saved[0]["rating"],saved[0]["pending_rating"],saved[0]["pending"]),(3,5,["主题|保留的草稿"]))
+        self.assertEqual((saved[1]["rating"],saved[1]["pending_rating"]),(4,-1))
+        self.assertEqual(w.counts,{"dirty":1,"missing":sum(bool(p["missing"]) for p in saved)})
+
+    def test_filter_membership_and_text_focus_during_keyboard_culling(self):
+        w=self.w;w.open_gallery(1);w.stars.setCurrentIndex(w.stars.findData(3))
+        w.wall.setCurrentIndex(w.wall.index(0));QTest.keyClick(w.wall,Qt.Key_Return);v=w.loupe
+        v.start_edit();line=w.sheet.inputs["主题"].lineEdit()
+        QTest.keyClicks(line,"eg50iz");self.assertEqual(line.text(),"eg50iz")
+        self.assertTrue(v.isVisible() and w.sheet.isVisible());self.assertEqual(w.byid[1]["pending_rating"],-1)
+        w.sheet.leave(immediate=True);QTest.keyClick(v,Qt.Key_I);self.assertTrue(v.info_open)
+        QTest.keyClick(v,Qt.Key_5);self.assertNotIn(1,[p["id"] for p in w.wall.source.frames])
+        self.assertEqual(v.seq[v.index],1);QTest.keyClick(v,Qt.Key_Right);new=v.seq[v.index]
+        QTest.keyClick(v,Qt.Key_G);self.assertEqual((w.scope,w.stars.currentData(),w.ids()),(1,3,[new]))
+        w.show_stats();QTest.keyClick(w.stats,Qt.Key_E);self.assertFalse(v.isVisible())
+
+    def test_settings_guide_toggles_only_hints_and_remembers_preference(self):
+        w=self.w;w.open_gallery(1);w.wall.setCurrentIndex(w.wall.index(0));QTest.keyClick(w.wall,Qt.Key_E)
+        v=w.loupe;self.assertTrue(v.zoom_hint.isVisible());seen=[]
+        def switch():
+            d=QApplication.activeModalWidget()
+            if isinstance(d,ShortcutGuide):
+                seen.append(d.hints.isChecked());d.hints.click();d.accept()
+        QTimer.singleShot(0,switch);QTest.keyClick(v,Qt.Key_Slash,Qt.ControlModifier);self.app.processEvents()
+        self.assertEqual(seen,[True]);self.assertFalse(v.zoom_hint.isVisible());self.assertNotIn("←",v.prev.toolTip())
+        self.assertFalse(appearance.preferences().value(HINT_PREF,True,type=bool))
+        QTest.keyClick(v,Qt.Key_5);self.assertEqual(w.byid[1]["pending_rating"],5)
+        QTest.keyClick(v,Qt.Key_G);self.assertNotIn("E ",w.pickhint.text())
+        QTimer.singleShot(0,switch);w.guide_action.trigger();self.assertEqual(seen,[True,False])
 
     def test_missing_queue_deduplicates_and_batch_fills_only_each_frames_gaps(self):
         self.mixed_archive();w=self.w;s=w.sheet
@@ -197,7 +242,7 @@ class StudioTests(unittest.TestCase):
         old=t.verticalScrollBar().value();press(w.back_btn)
         self.assertIs(w.pages.currentWidget(),s);self.assertTrue(q.switch.buttons["line"].isChecked());self.assertTrue(t.isVisible())
         self.assertEqual(t.verticalScrollBar().value(),old);self.assertEqual(t.currentIndex().row(),19);self.assertEqual(s.span,(month_num("2024-07"),)*2)
-        press(s.reset);q.dimension.setCurrentIndex(q.dimension.findData("roll"));self.assertEqual(q.table.source.rowCount(),3)
+        press(s.scope_bar.reset);q.dimension.setCurrentIndex(q.dimension.findData("roll"));self.assertEqual(q.table.source.rowCount(),3)
 
     def test_gallery_selection_drafts_and_loupe_survive_layout_changes(self):
         w=self.w;wall=w.wall

@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEvent,QRectF,QTimer, Qt, Signal
+from PySide6.QtCore import QEvent,QPointF,QRectF,QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGraphicsOpacityEffect,
                                QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget)
@@ -6,6 +6,7 @@ import re
 
 from .catalog import DETAIL_FIELDS, DETAIL_TAGS, detail_values, display_rating, effective_tags, is_pending, labels, photo_edits
 from .appearance import theme
+from .shortcuts import ZOOM_GESTURE
 from .stocks import BY_NAME, KINDS
 from .studio import Choice, Tween, action, fit, label, picture, stock_icon,textline
 
@@ -229,11 +230,16 @@ class TagSheet(Overlay):
 class Loupe(Overlay):
     edit_requested=Signal(int)
     locate_requested=Signal(int)
+    grid_requested=Signal()
+    rate_requested=Signal(int,int)
+    MAX_ZOOM=8.
+    MAX_PIXELS=16_000_000
 
     def __init__(self,parent,pictures):
         super().__init__(parent);self.pictures=pictures;self.amount=0.;self.mix=1.;self.seq=[];self.index=0
         self.old=QPixmap();self.pix=QPixmap();self.origin=QRectF();self.info_open=False;self.info_amount=0.;self.sheet_width=0.
         self.setAttribute(Qt.WA_OpaquePaintEvent);self.image_key=None;self.image_token=0;self.original=False
+        self.zoom_factor=1.;self.last_zoom=2.;self.pan=QPointF();self.drag_from=None;self.at_native=False;self.hints=True
         self.image_resize=QTimer(self);self.image_resize.setSingleShot(True);self.image_resize.setInterval(75)
         self.image_resize.timeout.connect(self.request_image);pictures.detail_ready.connect(self.receive_image)
         self.move_anim=Tween(self,self.set_amount);self.swap_anim=Tween(self,self.set_mix)
@@ -243,9 +249,11 @@ class Loupe(Overlay):
         self.back=action("返回",self.leave,"back");top.addWidget(self.back)
         top.addSpacing(9);self.title=label();top.addWidget(self.title);top.addStretch();self.position=label("","small");top.addWidget(self.position)
         self.bottom=QWidget(self);self.bottom.setObjectName("loupeChrome");bar=QHBoxLayout(self.bottom);bar.setContentsMargins(0,0,0,0)
-        self.prev=action("",lambda:self.advance(-1),"left");self.prev.setAccessibleName("上一张");self.prev.setToolTip("上一张  ←")
-        self.next=action("",lambda:self.advance(1),"chevron");self.next.setAccessibleName("下一张");self.next.setToolTip("下一张  →")
+        self.prev=action("",lambda:self.advance(-1),"left");self.prev.setAccessibleName("上一张")
+        self.next=action("",lambda:self.advance(1),"chevron");self.next.setAccessibleName("下一张")
         bar.addWidget(self.prev);bar.addWidget(self.next);bar.addSpacing(7);self.stars=label();bar.addWidget(self.stars);bar.addStretch()
+        self.zoom_hint=label(ZOOM_GESTURE+" 缩放","muted");bar.addWidget(self.zoom_hint)
+        self.zoom_btn=action("适合窗口",self.toggle_zoom);self.zoom_btn.setAccessibleName("切换照片缩放");bar.addWidget(self.zoom_btn)
         self.info_btn=action("资料",self.toggle_info,"info");self.info_btn.setCheckable(True);bar.addWidget(self.info_btn)
         self.locate_btn=action("找回原片…",lambda:self.locate_requested.emit(self.seq[self.index]),"film");bar.addWidget(self.locate_btn)
         bar.addWidget(action("补资料",self.start_edit,"tag"))
@@ -259,12 +267,23 @@ class Loupe(Overlay):
         for bar in (self.top,self.bottom):
             opacity=QGraphicsOpacityEffect(bar);bar.setGraphicsEffect(opacity);self.chrome_effects.append(opacity)
 
+    def set_hints(self,on):
+        self.hints=on
+        for button,name,key in ((self.back,"返回","Esc"),(self.prev,"上一张","←"),(self.next,"下一张","→"),
+                                (self.info_btn,"照片资料","I"),(self.zoom_btn,"切换适合窗口与放大","Z"),(self.stars,"设置评分","0–5")):
+            button.setToolTip(name+("  ·  "+key if on else ""))
+        self.zoom_hint.setVisible(on and self.width()>=820)
+
+    def reset_zoom(self):
+        self.image_resize.stop();self.zoom_factor=1.;self.pan=QPointF();self.drag_from=None;self.unsetCursor()
+        self.zoom_btn.setText("适合窗口")
+
     def show_photo(self,ids,pid,byid,rolls,anchor):
         if pid not in ids:return
         self.prior=QApplication.focusWidget();self.byid=byid;self.rolls=rolls;self.seq=list(ids);self.index=self.seq.index(pid);self.anchor=anchor
         self.setGeometry(self.parentWidget().rect());self.origin=QRectF(anchor(pid,False))
         self.info_open=False;self.info_amount=0.;self.sheet_width=0.;self.info_anim.stop();self.info_btn.setChecked(False)
-        self.old=QPixmap();self.swap_anim.stop();self.mix=1.;self.load()
+        self.old=QPixmap();self.swap_anim.stop();self.mix=1.;self.reset_zoom();self.load()
         self.show();self.raise_();self.setFocus();self.move_anim.run(0,1,210)
 
     def load(self):
@@ -295,22 +314,83 @@ class Loupe(Overlay):
         self.position.setText(f"{self.index+1:02d}   /   {len(self.seq):02d}   ·   {state}")
 
     def request_image(self):
-        p=self.byid[self.seq[self.index]];dpr=self.devicePixelRatioF()
-        bounds=(max(1,round((self.width()-44)*dpr)),max(1,round((self.height()-138)*dpr)))
-        source=(*self.pictures.identity(p),p["offline"]);key=(source,bounds)
-        if key==self.image_key:return
-        if self.image_key is None or self.image_key[0]!=source:
-            self.pix=self.pictures.get(p["id"]);self.original=False
-        self.image_key=key;self.image_token=self.pictures.request_detail(p,bounds)
+        p=self.byid[self.seq[self.index]];source=(*self.pictures.identity(p),p["offline"])
+        same=self.image_key is not None and self.image_key[0]==source
+        if not same:
+            self.pix=self.pictures.get(p["id"]);self.original=False;self.at_native=False
+            self.zoom_btn.setEnabled(not self.pix.isNull())
+        if p["offline"]:bounds=(960,960)
+        else:
+            frame=fit(self.image_room(),self.pix);scale=self.devicePixelRatioF()*self.zoom_factor
+            w,h=max(1,frame.width()*scale),max(1,frame.height()*scale)
+            limit=min(1.,8192/max(w,h),(self.MAX_PIXELS/(w*h))**.5)
+            bounds=(max(1,int(w*limit)),max(1,int(h*limit)))
+        if same and (self.at_native or all(need<=have+1 for need,have in zip(bounds,self.image_key[1]))):return
+        self.image_key=(source,bounds);self.image_token=self.pictures.request_detail(p,bounds,with_preview=not self.original)
 
     def receive_image(self,token,pix,original):
         if token!=self.image_token or self.original and not original:return
-        self.pix=pix;self.original=original;self.update_position();self.update()
+        self.pix=pix;self.original=original;self.zoom_btn.setEnabled(True)
+        if original:
+            w,h=self.image_key[1]
+            self.at_native=pix.width()+1<w and pix.height()+1<h
+        self.update_position();self.update()
+
+    def image_room(self):
+        return QRectF(22,65,max(10,self.width()-44-max(self.sheet_width,265*self.info_amount)),max(10,self.height()-138))
+
+    def image_rect(self):
+        room=self.image_room();rect=fit(room,self.pix);rect.setSize(rect.size()*self.zoom_factor)
+        # Center a letterboxed axis; on a cropped axis stop at the edge of the photo.
+        dx=max(0.,(rect.width()-room.width())/2);dy=max(0.,(rect.height()-room.height())/2)
+        self.pan=QPointF(max(-dx,min(dx,self.pan.x())),max(-dy,min(dy,self.pan.y())))
+        rect.moveCenter(room.center()+self.pan);return rect
+
+    def zoom_at(self,factor,point):
+        if self.pix.isNull() or self.image_key is None:return
+        factor=max(1.,min(self.MAX_ZOOM,factor))
+        if factor==self.zoom_factor:return
+        rect=self.image_rect()
+        anchor=QPointF(max(rect.left(),min(rect.right(),point.x())),max(rect.top(),min(rect.bottom(),point.y())))
+        center=anchor+(rect.center()-anchor)*(factor/self.zoom_factor)
+        self.zoom_factor=factor;self.pan=center-self.image_room().center();self.image_rect()
+        self.zoom_btn.setText("适合窗口" if factor==1 else f"{factor:.2f}".rstrip("0").rstrip(".")+"×")
+        if factor>1:self.setCursor(Qt.OpenHandCursor)
+        else:self.drag_from=None;self.unsetCursor()
+        self.image_resize.start();self.update()
+
+    def toggle_zoom(self):
+        if self.zoom_factor>1:self.last_zoom=self.zoom_factor;factor=1.
+        else:factor=self.last_zoom
+        self.zoom_at(factor,self.image_room().center());self.setFocus()
+
+    def wheelEvent(self,e):
+        if e.modifiers()&Qt.ControlModifier and self.image_room().contains(e.position()):
+            steps=e.pixelDelta().y()/65 if e.pixelDelta().y() else e.angleDelta().y()/120
+            if steps and not self.pix.isNull():
+                self.zoom_at(self.zoom_factor*1.25**max(-12,min(12,steps)),e.position());e.accept();return
+        e.ignore()
+
+    def mousePressEvent(self,e):
+        if e.button()==Qt.LeftButton and self.zoom_factor>1 and self.image_room().intersected(self.image_rect()).contains(e.position()):
+            self.drag_from=e.position();self.setFocus();self.setCursor(Qt.ClosedHandCursor);e.accept();return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self,e):
+        if self.drag_from is not None:
+            self.pan+=e.position()-self.drag_from;self.drag_from=e.position();self.image_rect();self.update();e.accept();return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self,e):
+        if self.drag_from is not None and e.button()==Qt.LeftButton:
+            self.drag_from=None;self.setCursor(Qt.OpenHandCursor);e.accept();return
+        super().mouseReleaseEvent(e)
 
     def place_controls(self):
         if not hasattr(self,"chrome_effects"):return
         self.top.setGeometry(24,13,self.width()-48,42);self.bottom.setGeometry(24,self.height()-60,self.width()-48,42)
         self.info.setGeometry(self.width()-round(272*self.info_amount),74,246,max(100,self.height()-155))
+        self.zoom_hint.setVisible(self.hints and self.width()>=820)
         opacity=max(0.,min(1.,(self.amount-.38)/.62))
         for fx in self.chrome_effects:fx.setOpacity(opacity)
         visible=opacity>0;self.top.setVisible(visible);self.bottom.setVisible(visible);self.info.setVisible(visible and self.info_amount>.01 and self.sheet_width<2)
@@ -318,9 +398,13 @@ class Loupe(Overlay):
 
     def set_amount(self,t):self.amount=t;self.place_controls()
     def set_mix(self,t):self.mix=t;self.update()
-    def set_info_amount(self,t):self.info_amount=t;self.place_controls()
+    def set_info_amount(self,t):
+        self.info_amount=t;self.place_controls()
+        if t==0 and self.image_key:self.image_resize.start()
     def reserve_for_sheet(self,width):
-        if self.isVisible():self.sheet_width=width;self.place_controls()
+        if self.isVisible():
+            self.sheet_width=width;self.place_controls()
+            if width==0 and self.image_key:self.image_resize.start()
     def resizeEvent(self,e):
         self.place_controls()
         if self.isVisible() and self.image_key:self.image_resize.start()
@@ -336,14 +420,13 @@ class Loupe(Overlay):
     def advance(self,step):
         pos=self.index+step
         if not 0<=pos<len(self.seq):return
-        self.old=self.pix;self.index=pos;self.load()
+        self.old=self.pix;self.index=pos;self.reset_zoom();self.load()
         self.swap_anim.run(0,1,125,lambda:setattr(self,"old",QPixmap()));self.setFocus()
 
     def paintEvent(self,e):
         p=QPainter(self);t=self.amount;canvas=QColor(theme().canvas)
         p.fillRect(e.rect(),canvas)
-        room=QRectF(22,65,max(10,self.width()-44-max(self.sheet_width,265*self.info_amount)),max(10,self.height()-138))
-        target=fit(room,self.pix);start=self.origin
+        room=self.image_room();target=self.image_rect();start=self.origin
         if start.isEmpty():start=QRectF(target.center().x()-12,target.center().y()-12,24,24)
         dest=QRectF(*(a+(b-a)*t for a,b in zip(start.getRect(),target.getRect())))
         p.setOpacity(min(1,.32+t*1.4))
@@ -352,15 +435,23 @@ class Loupe(Overlay):
         if self.pix.isNull() and self.seq:
             text="原片丢失，暂无可用预览" if self.byid[self.seq[self.index]]["offline"] else "正在读取照片…"
             textline(p,room,text,theme().muted,13,align=Qt.AlignCenter)
-        else:picture(p,dest,self.pix)
+        else:
+            if t>=.999 or self.zoom_factor>1:p.setClipRect(room)
+            p.setRenderHint(QPainter.SmoothPixmapTransform);p.drawPixmap(fit(dest,self.pix),self.pix,QRectF(self.pix.rect()))
         p.end()
 
     def keyPressEvent(self,e):
         key=e.key()
+        if e.modifiers() not in (Qt.NoModifier,Qt.KeypadModifier):return super().keyPressEvent(e)
+        if e.isAutoRepeat() and key in (Qt.Key_G,Qt.Key_I,Qt.Key_Z):return
         if key==Qt.Key_Escape:self.leave()
         elif key==Qt.Key_Left:self.advance(-1)
         elif key==Qt.Key_Right:self.advance(1)
         elif key==Qt.Key_I:self.toggle_info()
+        elif key==Qt.Key_Z:self.toggle_zoom()
+        elif key==Qt.Key_G:self.grid_requested.emit()
+        elif Qt.Key_0<=key<=Qt.Key_5:
+            if not e.isAutoRepeat():self.rate_requested.emit(self.seq[self.index],key-Qt.Key_0)
         else:super().keyPressEvent(e)
 
     def start_edit(self):

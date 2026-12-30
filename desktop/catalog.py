@@ -72,6 +72,10 @@ def detail_values(photo, roll, field):
     return values
 
 
+def missing_fields(photo,roll):
+    return tuple(field for field in DETAIL_FIELDS if not detail_values(photo,roll,field))
+
+
 def shooting_cameras(photo,roll,draft=False):
     values=labels(photo,"相机",draft) or labels(photo,"拍摄相机",draft) or labels(photo,"拍摄机器",draft)
     # Lightroom may include both a parent (尼康) and its more precise leaf (尼康|F2).
@@ -146,6 +150,8 @@ class Catalog:
                 id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, spec TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS stat_overview(
                 id INTEGER PRIMARY KEY CHECK(id=1), spec TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS studio_settings(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS roll_cost(rid INTEGER PRIMARY KEY, film_cents INTEGER, lab_cents INTEGER);
             """)
             c.execute("BEGIN")
             version=c.execute("PRAGMA user_version").fetchone()[0]
@@ -377,7 +383,8 @@ class Catalog:
         with self.db() as c:
             c.execute("BEGIN")  # Rolls and frames belong to the same committed revision.
             rolls = [dict(r) for r in c.execute("""SELECT r.*,cover.id cover_pid,coalesce(d.model_override,'') model_override,
-                coalesce(d.kind_override,'') kind_override FROM roll r LEFT JOIN roll_display d ON r.id=d.rid
+                coalesce(d.kind_override,'') kind_override,rc.film_cents,rc.lab_cents
+                FROM roll r LEFT JOIN roll_display d ON r.id=d.rid LEFT JOIN roll_cost rc ON rc.rid=r.id
                 LEFT JOIN photo cover ON cover.id=d.cover_pid AND cover.rid=r.id AND cover.listed=1 WHERE r.removed=0 ORDER BY coalesce(nullif(r.display_name,''),r.name),r.id""")]
             photos = [dict(r) for r in c.execute("SELECT * FROM photo WHERE listed=1 ORDER BY rid,name")]
         aliases=marked_aliases(rolls)
@@ -398,7 +405,7 @@ class Catalog:
                 for t in p["hier"]:
                     if t.startswith(FORMAT_PREFIXES) and t.partition("|")[2] in ("135","120"):
                         formats.setdefault(p["rid"],set()).add(t.partition("|")[2])
-            p["missing"] = tuple(field for field in DETAIL_FIELDS if not detail_values(p,by_roll[p["rid"]],field))
+            p["missing"] = missing_fields(p,by_roll[p["rid"]])
         for r in rolls:
             tagged=formats.get(r["id"],set())
             r["film_format"]=r["film_format"] or (next(iter(tagged)) if len(tagged)==1 else "待确认" if tagged else "135")
@@ -442,10 +449,24 @@ class Catalog:
     def delete_panel(self,pid):
         with self.db() as c:c.execute("DELETE FROM stat_panel WHERE id=?",(pid,))
 
-    def roll_notes(self,rid,month,process,method,device,model_override=None,kind_override="",shooting_camera=None,film_format=None):
+    def studio_settings(self):
+        from .costs import settings
+        with self.db() as c:row=c.execute("SELECT data FROM studio_settings WHERE id=1").fetchone()
+        return settings(json.loads(row[0]) if row else None)
+
+    def save_studio_settings(self,cfg):
+        with self.db() as c:
+            c.execute("INSERT INTO studio_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                      (json.dumps(cfg,ensure_ascii=False),))
+
+    def roll_notes(self,rid,month,process,method,device,model_override=None,kind_override="",shooting_camera=None,film_format=None,costs=None):
         if month and not re.fullmatch(r"(?:19|20)\d\d-(?:0[1-9]|1[0-2])",month):
             raise ValueError("月份格式为 YYYY-MM，可以留空")
         if film_format is not None and film_format not in ("135","120"):raise ValueError("请选择 135 或 120")
+        if costs is not None:
+            from .costs import MAX_CENTS
+            if any(v is not None and (type(v) is not int or not 0<=v<=MAX_CENTS) for v in costs):
+                raise ValueError("单卷金额须为非负金额，最多两位小数")
         with self.db() as c:
             c.execute("UPDATE roll SET month=?,process=?,method=?,device=?,shooting_camera=coalesce(?,shooting_camera),film_format=coalesce(?,film_format) WHERE id=?",
                       (month,process,method,device,shooting_camera.strip() if shooting_camera is not None else None,film_format,rid))
@@ -453,12 +474,17 @@ class Catalog:
                 c.execute("""INSERT INTO roll_display(rid,model_override,kind_override) VALUES(?,?,?)
                     ON CONFLICT(rid) DO UPDATE SET model_override=excluded.model_override,kind_override=excluded.kind_override""",
                           (rid,model_override.strip(),kind_override))
+            if costs is not None:
+                if all(v is None for v in costs):c.execute("DELETE FROM roll_cost WHERE rid=?",(rid,))
+                else:c.execute("""INSERT INTO roll_cost VALUES(?,?,?) ON CONFLICT(rid)
+                    DO UPDATE SET film_cents=excluded.film_cents,lab_cents=excluded.lab_cents""",(rid,*costs))
 
     def stage(self,ids,tags=(),rating=None):
         tags = tuple(tags)
         self.stage_many({pid:(tags,rating) for pid in ids})
 
     def stage_many(self,changes):
+        scores={}
         with self.db() as c:
             for pid,change in changes.items():
                 tags,rating=change[:2];drops=set(change[2]) if len(change)>2 else set()
@@ -474,6 +500,8 @@ class Catalog:
                 pending=[t for t in want if t not in source];removed=[t for t in source if t not in want]
                 score = row["pending_rating"] if rating is None else (-1 if rating == row["rating"] else rating)
                 c.execute("UPDATE photo SET pending=?,pending_rating=?,pending_remove=? WHERE id=?",(json.dumps(pending,ensure_ascii=False),score,json.dumps(removed,ensure_ascii=False),pid))
+                if rating is not None:scores[pid]=score
+        return scores
 
     def discard(self,ids):
         with self.db() as c:

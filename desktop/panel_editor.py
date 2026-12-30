@@ -133,7 +133,8 @@ class PanelEditor(QDialog):
         self.name.setAccessibleName("面板名称");box.addWidget(label("面板名称","muted"));box.addWidget(self.name)
         form=QGridLayout();box.addLayout(form);self.dim=pick(model.DIMENSIONS,spec["dimension"])
         self.roll_btn=action(scope_text(self.roll_ids),self.choose_rolls,"film")
-        for i,(s,w) in enumerate((("参与统计的胶卷",self.roll_btn),("按什么分组",self.dim))):
+        self.roll_btn.setToolTip("保存在这个面板中，与顶部统计范围取交集")
+        for i,(s,w) in enumerate((("面板限定胶卷",self.roll_btn),("按什么分组",self.dim))):
             form.addWidget(label(s,"muted"),0,i);form.addWidget(w,1,i)
         line=QHBoxLayout();line.addWidget(label("过滤条件","sectionTitle"))
         line.addStretch();line.addWidget(action("添加条件组",self.add_group,"plus"));box.addLayout(line)
@@ -154,7 +155,7 @@ class PanelEditor(QDialog):
         return self.available[field]
 
     def choose_rolls(self):
-        d=RollPicker(self,self.rolls,self.roll_ids)
+        d=RollPicker(self,self.rolls,self.roll_ids,panel=True)
         if d.exec()==QDialog.Accepted:
             self.roll_ids=d.selection();self.roll_btn.setText(scope_text(self.roll_ids));self.preview()
         d.deleteLater()
@@ -181,7 +182,7 @@ class PanelEditor(QDialog):
         try:
             model.validate(spec);ids=set();n=0
             for p in model.matched_photos(spec,self.rollmap,self.photos,self.options[2]):ids.add(p["rid"]);n+=1
-            self.message.setText(f"当前匹配 {len(ids)} 卷 · {n} 张照片")
+            self.message.setText(f"在当前统计范围内匹配 {len(ids)} 卷 · {n} 张照片")
         except ValueError as err:self.message.setText(str(err))
 
     def save(self):

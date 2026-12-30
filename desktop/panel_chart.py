@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor,QFont,QFontMetrics,QPainter,QPainterPath,QPen
 from PySide6.QtWidgets import (QAbstractItemView,QFrame,QHBoxLayout,QHeaderView,QScrollArea,
                                QTableView,QVBoxLayout,QWidget)
 from . import panels as model
-from .stat_controls import ChartSwitch,scope_text
+from .stat_controls import ChartSwitch
 from .stocks import compact_model
 from .appearance import theme
 from .studio import Choice,action,font,icon,label,rounded,stock_icon,textline
@@ -14,11 +14,11 @@ from .chart_scale import axis_range,month_num,month_text,period_name,period_step
 
 class PieLayout:
     """Fit ranked legend columns beside the ring, then continue across the full width."""
-    def __init__(self,width,height,count,col_width,row):
+    def __init__(self,width,height,count,col_width,row,max_columns=None):
         self.height=self.minimum_height=104
         if not count:return
         pad=min(12,width/4);space=max(1,width-2*pad);gap=row;self.gutter=row*.8
-        def columns(room):return min(count,max(0,int((room+self.gutter)//(col_width+self.gutter))))
+        def columns(room):return min(max_columns or count,count,max(0,int((room+self.gutter)//(col_width+self.gutter))))
         beside=columns(space-gap-max(row*5,space*.27))
         max_side=space
         if beside:
@@ -75,7 +75,7 @@ class GroupChart(QWidget):
         if policy.hasHeightForWidth()!=flexible:policy.setHeightForWidth(flexible);self.setSizePolicy(policy)
         self.setMinimumHeight(0 if flexible else self.preferred_height());self.updateGeometry()
         self.fit_periods()
-        self.setAccessibleName(f'{model.DIMENSIONS[spec["dimension"]]} · {model.METRICS[spec["metric"]]} · {model.CHARTS[kind]}')
+        self.setAccessibleName(spec.get("title") or f'{model.DIMENSIONS[spec["dimension"]]} · {model.CHART_METRICS[spec["metric"]]} · {model.CHARTS[kind]}')
         self.update()
 
     def preferred_height(self,width=None):
@@ -167,23 +167,29 @@ class GroupChart(QWidget):
         if self._pie_font!=face:
             self._pie_font=face;labels=QFontMetrics(face,self);numbers=QFontMetrics(font(12,QFont.Medium),self)
             self.pie_total=sum(r["value"] or 0 for r in self.rows)
-            self.pie_values=[f'{r["value"]}  ·  {(r["value"] or 0)/self.pie_total:.1%}' for r in self.rows] if self.pie_total else []
+            self.pie_values=[]
+            if self.pie_total or "pie_center" in self.spec:
+                for r in self.rows:
+                    v=model.format_value(self.spec["metric"],r["value"])
+                    self.pie_values.append(r.get("legend_value") or (f'{v}  ·  {(r["value"] or 0)/self.pie_total:.1%}' if self.pie_total else v))
             self.value_width=max((numbers.horizontalAdvance(s) for s in self.pie_values),default=0)+5
             self.pie_name_widths=[labels.horizontalAdvance(r["label"]) for r in self.rows]
             longest=max(self.pie_name_widths,default=0)
             # A very long name may elide, but counts and percentages always have their own space.
             self.column_width=max(175,min(longest,labels.horizontalAdvance("胶")*20)+self.value_width+32)
             self.row_height=max(26,labels.height()+8,numbers.height()+8)
-        return PieLayout(width,height,len(self.pie_values),self.column_width,self.row_height)
+        return PieLayout(width,height,len(self.pie_values),self.column_width,self.row_height,self.spec.get("legend_columns"))
 
     def pie(self,p):
         layout=self.pie_layout(self.width(),self.height());total=self.pie_total;c=theme()
-        if not total:self.empty(p,"各组计数均为 0，没有可分配的占比");return
+        if not self.pie_values:self.empty(p,"各组计数均为 0，没有可分配的占比");return
         wheel=layout.wheel;side=wheel.width();angle=90.
         hole=wheel.adjusted(side*.21,side*.21,-side*.21,-side*.21)
         cut=QPainterPath();cut.addEllipse(hole)
+        if not total:
+            outer=QPainterPath();outer.addEllipse(wheel);p.fillPath(outer.subtracted(cut),QColor(c.grid))
         for i,r in enumerate(self.rows):
-            share=(r["value"] or 0)/total;color=c.series[i%len(c.series)];sweep=360*share
+            share=(r["value"] or 0)/total if total else 0;color=c.series[i%len(c.series)];sweep=360*share
             if sweep:
                 path=QPainterPath();path.moveTo(wheel.center());path.arcTo(wheel,angle,-sweep);path.closeSubpath()
                 path=path.subtracted(cut)
@@ -204,8 +210,10 @@ class GroupChart(QWidget):
         cy=hole.center().y();number_px=max(18,min(56,round(side*.115)));caption_px=max(10,min(16,round(side*.043)))
         number_h=QFontMetrics(font(number_px,QFont.DemiBold),self).height();caption_h=QFontMetrics(font(caption_px),self).height()
         y=cy-(number_h+caption_h+2)/2
-        textline(p,QRectF(hole.x(),y,hole.width(),number_h),str(total),c.ink,number_px,QFont.DemiBold,Qt.AlignCenter)
-        caption={"n":"分组张数合计","rolls":"分组卷数合计"}.get(self.spec["metric"],"分组计数合计")
+        center=self.spec.get("pie_center") or model.format_value(self.spec["metric"],total)
+        while number_px>12 and QFontMetrics(font(number_px,QFont.DemiBold),self).horizontalAdvance(center)>hole.width():number_px-=1
+        textline(p,QRectF(hole.x(),y,hole.width(),number_h),center,c.ink,number_px,QFont.DemiBold,Qt.AlignCenter)
+        caption=self.spec.get("pie_caption") or {"n":"分组张数合计","rolls":"分组卷数合计","cost":"已计成本"}.get(self.spec["metric"],"分组计数合计")
         if QFontMetrics(font(caption_px),self).horizontalAdvance(caption)>hole.width():caption="合计"
         textline(p,QRectF(hole.x(),y+number_h+2,hole.width(),caption_h),caption,c.muted,caption_px,align=Qt.AlignCenter)
 
@@ -242,13 +250,19 @@ class GroupChart(QWidget):
     def mouseMoveEvent(self,e):
         i=self.which(e.position())
         if i!=self.hot:
-            self.hot=i;self.setCursor(Qt.PointingHandCursor if self.interactive and i>=0 else Qt.ArrowCursor);self.update()
-            self.setToolTip((self.draw_rows[i]["label"]+"  ·  "+model.format_value(self.spec["metric"],self.draw_rows[i]["value"])+("  ·  点击看片" if self.interactive else "")) if i>=0 else "")
+            enabled=self.can_drill(i);self.hot=i;self.setCursor(Qt.PointingHandCursor if enabled else Qt.ArrowCursor);self.update()
+            if i>=0:
+                r=self.draw_rows[i];v=r.get("legend_value") or model.format_value(self.spec["metric"],r["value"])
+                self.setToolTip(r["label"]+"  ·  "+v+("  ·  点击看片" if enabled else ""))
+            else:self.setToolTip("")
+
+    def can_drill(self,i):
+        return self.interactive and i>=0 and self.draw_rows[i].get("drillable",True)
 
     def leaveEvent(self,e):self.hot=-1;self.update();super().leaveEvent(e)
     def mouseReleaseEvent(self,e):
         i=self.which(e.position())
-        if self.interactive and e.button()==Qt.LeftButton and i>=0:self.drill.emit(self.draw_rows[i]["label"]+" · "+model.METRICS[self.spec["metric"]],self.draw_rows[i]["plot_ids"])
+        if e.button()==Qt.LeftButton and self.can_drill(i):self.drill.emit(self.draw_rows[i]["label"]+" · "+model.CHART_METRICS[self.spec["metric"]],self.draw_rows[i]["plot_ids"])
 
 
 def chart_scroll(chart):
@@ -356,13 +370,11 @@ class GroupDetails(QTableView):
 
 class PanelView(QWidget):
     drill=Signal(str,object)
-    select_rolls=Signal()
     select_metric=Signal(str)
 
     def __init__(self):
         super().__init__();self.rows=[];box=QVBoxLayout(self);box.setContentsMargins(0,0,0,0);box.setSpacing(8)
-        scope=QHBoxLayout();self.roll_btn=action("",self.select_rolls.emit,"film");scope.addWidget(self.roll_btn)
-        self.summary=label("","subtle");self.summary.setWordWrap(True);scope.addWidget(self.summary,1);box.addLayout(scope)
+        self.summary=label("","subtle");self.summary.setWordWrap(True);box.addWidget(self.summary)
         frame=QWidget();frame.setObjectName("chartBox");chart_box=QVBoxLayout(frame);chart_box.setContentsMargins(13,10,13,9)
         head=QHBoxLayout();self.title_label=label("","sectionTitle");head.addWidget(self.title_label);head.addStretch()
         self.measure=Choice();self.measure.setAccessibleName("面板指标")
@@ -378,13 +390,14 @@ class PanelView(QWidget):
     def populate(self,panel,rolls,photos,options):
         base=panel["spec"];spec=model.chart_spec(base);key=spec["metric"];dim=spec["dimension"]
         self.measure.blockSignals(True);self.measure.setCurrentIndex(self.measure.findData(key));self.measure.blockSignals(False)
-        self.roll_btn.setText("参与胶卷："+scope_text(base.get("roll_ids")));self.switch.show_spec(base)
+        self.switch.show_spec(base)
         totals,self.rows=model.compute(spec,rolls,photos,*options);self.totals=totals
         self.title_label.setText(f'按{model.DIMENSIONS[dim]}看{model.METRICS[key]}')
-        conditions="条件："+model.describe(spec,rolls)
+        fixed=base.get("roll_ids")
+        conditions=(f"面板限定 {len(fixed)} 卷 · " if fixed is not None else "")+"条件："+model.describe(spec,rolls)
         self.conditions.setText(conditions if len(conditions)<=92 else conditions[:90]+"…");self.conditions.setToolTip(conditions)
         stocks=f' · {sum(bool(r["key"]) for r in self.rows)} 种型号' if dim=="model" else ""
-        self.summary.setText(f'匹配 {totals["rolls"]} 卷{stocks} · {totals["n"]} 张照片　 /　均分 {model.format_value("average",totals["average"])}　 /　五星 {totals["five"]} 张')
+        self.summary.setText(f'面板匹配 {totals["rolls"]} 卷{stocks} · {totals["n"]} 张照片　 /　均分 {model.format_value("average",totals["average"])}　 /　五星 {totals["five"]} 张')
         self.detail.source.hidden=set(base.get("hidden_groups",{}).get(dim,()))
         self.detail.draw_chart(self.chart,spec,self.rows);self.detail.populate(self.rows)
         notes=[{"five":"点击图表只看该组五星照片","average":"点击图表只看参与均分的照片","rate":"点击图表查看出片率分母中的照片"}.get(key,"点击图表查看该组照片"),

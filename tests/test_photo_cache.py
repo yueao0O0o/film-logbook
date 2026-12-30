@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PIL import Image
-from PySide6.QtCore import QSettings,Qt
+from PySide6.QtCore import QPoint,QPointF,QSettings,Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from desktop import appearance,pictures
 from desktop.cache_settings import CacheSettings
@@ -105,6 +106,45 @@ class PhotoLoadingTests(unittest.TestCase):
         v.leave(immediate=True);self.pb.rename(self.root/"lost.jpg");w.reload();w.detail(self.b)
         self.until(lambda:v.pix.height()==960);self.assertFalse(v.original);self.assertIn("离线预览",v.position.text())
         self.assertTrue(v.locate_btn.isVisible())
+
+    def test_wheel_anchor_drag_resolution_and_zoom_reset(self):
+        w=self.w;v=w.loupe;w.detail(self.a);self.until(lambda:v.original)
+        start=v.image_rect();point=start.topLeft()+QPointF(start.width()*.38,start.height()*.44);initial=v.pix.width()
+        def wheel(angle=0,pixels=0,modifier=Qt.ControlModifier):
+            event=QWheelEvent(point,QPointF(v.mapToGlobal(point.toPoint())),QPoint(0,pixels),QPoint(0,angle),
+                              Qt.NoButton,modifier,Qt.ScrollUpdate,False)
+            self.app.sendEvent(v,event)
+        def coords():
+            rect=v.image_rect();return ((point.x()-rect.left())/rect.width(),(point.y()-rect.top())/rect.height())
+        wheel(120,modifier=Qt.NoModifier);self.assertEqual(v.zoom_factor,1)
+        anchor=coords();wheel(240);wheel(pixels=65)
+        self.assertGreater(v.zoom_factor,1.8)
+        for a,b in zip(anchor,coords()):self.assertAlmostEqual(a,b)
+        self.until(lambda:v.pix.width()>initial)
+        self.assertLessEqual(v.image_key[1][0]*v.image_key[1][1],v.MAX_PIXELS)
+        before=v.image_rect();pos=point.toPoint()
+        QTest.mousePress(v,Qt.LeftButton,pos=pos);QTest.mouseMove(v,pos+QPoint(37,28))
+        QTest.mouseRelease(v,Qt.LeftButton,pos=pos+QPoint(37,28))
+        self.assertAlmostEqual(v.image_rect().left()-before.left(),37)
+        self.assertAlmostEqual(v.image_rect().top()-before.top(),28)
+        factor=v.zoom_factor;token=v.image_token;QTest.keyClick(v,Qt.Key_Z)
+        self.assertEqual((v.zoom_factor,v.pan),(1,QPointF()));QTest.qWait(90)
+        self.assertEqual(v.image_token,token)  # fit reuses the already sharp photo
+        QTest.keyClick(v,Qt.Key_Z);self.assertAlmostEqual(v.zoom_factor,factor)
+        QTest.keyClick(v,Qt.Key_4);self.assertEqual(v.zoom_factor,factor)
+        wheel(2400);self.assertEqual(v.zoom_factor,v.MAX_ZOOM)
+        QTest.keyClick(v,Qt.Key_Right);self.assertEqual((v.zoom_factor,v.pan),(1,QPointF()))
+        self.until(lambda:v.original);self.assertGreater(v.pix.height(),v.pix.width())
+
+    def test_offline_zoom_does_not_decode_again_or_expose_empty_edges(self):
+        w=self.w;v=w.loupe;self.pa.rename(self.root/"moved.jpg");w.reload();w.detail(self.a)
+        self.until(lambda:v.pix.width()==960);token=v.image_token
+        room=v.image_room();v.zoom_at(5,room.center())
+        p=room.center().toPoint();QTest.mousePress(v,Qt.LeftButton,pos=p)
+        QTest.mouseMove(v,p+QPoint(6500,6000));QTest.mouseRelease(v,Qt.LeftButton,pos=p+QPoint(6500,6000))
+        rect=v.image_rect();self.assertAlmostEqual(rect.left(),room.left());self.assertAlmostEqual(rect.top(),room.top())
+        QTest.qWait(100);self.assertEqual(v.image_token,token);self.assertIn("离线预览",v.position.text())
+        v.zoom_at(.1,room.center());self.assertEqual(v.zoom_factor,1);self.assertEqual(v.pan,QPointF())
 
     def test_settings_apply_persist_and_clear_only_regenerable_files(self):
         w=self.w;w.home();self.pb.rename(self.root/"lost.jpg");w.reload()
