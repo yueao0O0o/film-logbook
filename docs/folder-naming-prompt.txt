@@ -1,0 +1,37 @@
+请帮我把【填写根目录，或在这里粘贴文件夹清单】里的胶卷整理成《胶片手记》v0.6.0 容易识别的文件夹名。先给改名对照表，等我确认后再执行。只改卷文件夹名，不改照片名、不移动照片、不写元数据。
+
+一卷一个文件夹，JPG/JPEG 直接放在该文件夹第一层。App 读的是选中导入的卷文件夹自身的名字，不会把上级目录名拼进来。上级目录里有明确适用于这一卷的信息，可以带入新名。混卷、同卷有两套扫描或可能已导入 App 的，先列待确认。
+
+命名模板：拍摄年月 地点或事件 胶片型号[除碳] 实际冲洗工艺 数字化方式 卷号
+各项用空格隔开，方括号不写。只写能从原名、拍摄记录、底片边码、冲扫单或可信标签确认的内容；不知道就省略，不必凑齐，不凭色调、颗粒、ISO 或文件时间猜测。
+
+1. 月份放最前面：202407 表示 2024 年 7 月拍摄，跨月写 202412-202501，两端都写完整年月。不拿冲洗、扫描、导出月份代替拍摄月份。日期不明时不要编。跨月可在卷封面显示为范围；统计采用目录月份时取起始月。
+2. 一卷只写一个型号：优先用品牌和具体型号，如 Kodak Gold 200、Kodak Portra 400、Ilford HP5 Plus。电影卷直接写 Kodak 5219、Kodak 5207 等，文件夹名不要用斜线。只有“400度”不能推出型号。只知道大类时可写“彩色负片”“分装电影卷”“黑白胶卷”或“彩色反转片”；已知但不在速查表里的型号保留真实名称，列为入库后手动确认，不硬套近似型号。
+3. 确认是除碳版，才在型号后紧跟“除碳”，例如 Kodak 5219除碳。它和普通 5219 分开统计。工艺只写实际确认的一个：C41、ECN2、E6、D76、D67、D96（App 的 D96 只用于 Kodak Double-X 5222）。未知就留空，即使 App 有估价默认也不要填成事实。例如默认价目规则下，5219除碳按 ECN2、CineStill 800T 按 C41 估算。
+4. 数字化只写实际使用的一种：自己用相机翻拍就写“翻拍”；店扫可写“富士 SP3000”“诺日士 HN1800”或“哈苏 X5”。只确认诺日士品牌，写“诺日士”即可，不补猜 HN1800。不知道设备就省略并备注；App 可能按设置中的缺省设备估价。不要把拍摄用的哈苏相机写成扫描设备，卷名里单独出现“哈苏”就可能被当作 X5 计价。
+5. 地点、事件和卷号用于人看，可保留；同名可在末尾加 R01、R02 或原有唯一卷号，不覆盖已有目录。地点不会自动成为照片的地点标签。卷名里的“120”“135”也不会设置胶片规格：App 优先使用卷档案或照片已有的规格标签，无记录默认 135。已知是 120 的卷、已知的拍摄相机，都列为导入后需核对的项目。
+
+输出：原相对路径｜建议新名｜预计识别的月份、型号、工艺和数字化方式｜待确认或需在 App 补填。区分“有记录”和“App 默认估算”。候选型号有冲突时，不把两个型号都写进新名。已入库的卷优先用「编辑卷档案」补资料；磁盘目录已改名时，从原卷右键「重新定位原目录」，不要再作为新卷导入。
+
+示例（各字段以实际记录为准）：
+202407 香港街头 Kodak 5219除碳 翻拍 R01
+202408 京都 Kodak Gold 200 C41 诺日士 HN1800 R02
+202412-202501 上海夜景 CineStill 800T 富士 SP3000 R03
+202410 山间 Ilford HP5 Plus D76 哈苏 X5 R04
+
+附：v0.6.0 内置型号速查。每个分号隔开的名字是一个可单独使用的型号：
+彩色负片
+Kodak Gold 200；Kodak ColorPlus 200；Kodak UltraMax 400；Kodak Ektar 100；Kodak Pro Image 100；Kodak Portra 160；Kodak Portra 400；Kodak Portra 800
+Fujifilm C200；Fujifilm C400；Fujifilm Superia Premium 400；Fujifilm Superia X-TRA 400；Fujifilm Pro 400H；Fujifilm 業務用 100；Lucky Color 200
+CineStill 50D；CineStill 400D；CineStill 800T
+分装电影卷
+Kodak 5219；Kodak 5207；Kodak 5213；Kodak 5203
+黑白胶卷
+Ilford HP5 Plus；Ilford FP4 Plus；Ilford XP2 Super；Ilford PAN 100；Ilford PAN 400；Ilford Delta 100；Ilford Delta 400；Ilford Delta 3200
+Kodak Tri-X 400；Kodak Double-X 5222；Kodak T-MAX 100；Kodak T-MAX 400；Kodak T-MAX P3200
+Fujifilm Neopan Acros 100；Fujifilm Neopan Acros II 100；Shanghai GP3 100；Lucky SHD 100
+Fomapan 100；Fomapan 200；Fomapan 400；Fomapan R 100；AgfaPhoto APX 100；AgfaPhoto APX 400；Kentmere 100；Kentmere 400
+彩色反转片
+Kodak Ektachrome E100；Kodak 5294；Fujifilm Provia 100F；Fujifilm Velvia 50；Fujifilm Velvia 100
+
+留意本版的几个别名：“富士400”会归到 Fujifilm C400，“富士花卉400”归到 Fujifilm Superia Premium 400，单写“800T”归到 CineStill 800T，“320T除碳”归到 Kodak 5203 除碳。如果你的简称另有所指，保留原意在对照表里待确认。
