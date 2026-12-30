@@ -5,9 +5,10 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QMenu, Q
 from .panel_chart import GroupChart, GroupDetails, PanelView, chart_scroll
 from .panel_editor import PanelEditor
 from .panels import (DETAIL_DIMENSIONS, DIMENSIONS, METRICS, QUANTITY_CHARTS, SCORE_CHARTS, SCORE_METRICS,
-                     TIMELINE_MIN_HEIGHT,compute, fresh, format_value, options, overview_spec, scoped_photos)
+                     TIMELINE_MIN_HEIGHT,detail_results,detail_spec, format_value, options, overview_spec, scoped_photos)
 from .stat_controls import ChartSwitch,DetailSection,PageBar,RollPicker,TimelineGrip,UnitSwitch,chart_card
 from .stat_scope import MonthRangeDialog,StatsScopeBar
+from .stat_share import ShareDialog
 from .cost_card import CostCard
 from .costs import settings as cost_settings
 from .studio import Choice, action, icon, label
@@ -55,7 +56,7 @@ class DetailCard(DetailSection):
 
     def change(self,key,value):self.changed.emit(self.prefix+key,value)
 
-    def spec(self,view):return dict(fresh(),**{k:view[self.prefix+k] for k in ("dimension","metric","chart")})
+    def spec(self,view):return detail_spec(view,self.prefix)
 
     def populate(self,view,rolls,photos,policy):
         spec=self.spec(view);dim=spec["dimension"];self.camera.setVisible(dim=="camera")
@@ -66,9 +67,7 @@ class DetailCard(DetailSection):
             for text,key in options("camera",rolls,photos,policy[2]):self.camera.addItem(text,key)
             if saved is not None and self.camera.findData(saved)<0:self.camera.addItem(saved.replace("|"," › "),saved)
             self.camera.setCurrentIndex(0 if saved is None else self.camera.findData(saved));self.camera.blockSignals(False)
-            if saved is not None:spec["groups"]=[dict(join="all",rules=[dict(field="camera",op="eq" if saved else "empty",value=saved)])]
-        totals,self.rows=compute(spec,rolls,photos,*policy,score_bins=self.score)
-        if dim=="camera" and saved is not None:self.rows=[r for r in self.rows if r["key"]==saved]
+        totals,self.rows=detail_results(spec,rolls,photos,policy,view[self.prefix+"camera"],self.score)
         if self.score:
             note=f'均分 {format_value("average",totals["average"])}  ·  已评 {totals["rated"]} 张，未评 {totals["n"]-totals["rated"]} 张'
         else:note=f'当前范围：{totals["n"]} 张照片 · {totals["rolls"]} 卷'
@@ -123,7 +122,9 @@ class Stats(QWidget):
         self.panel_select.setSizeAdjustPolicy(Choice.AdjustToContents);head.addWidget(self.panel_select)
         self.new_btn=action("新建面板",lambda:self.edit_panel(False),"plus");head.addWidget(self.new_btn)
         self.manage_btn=action("管理",self.manage_panel,tone="quiet");head.addWidget(self.manage_btn)
-        self.options=action("统计口径",self.toggle_options,"filter","quiet");self.options.setCheckable(True);head.addWidget(self.options);box.addLayout(head)
+        self.options=action("统计口径",self.toggle_options,"filter","quiet");self.options.setCheckable(True);head.addWidget(self.options)
+        self.share_btn=action("分享",self.share_stats,"share","primary");self.share_btn.setAccessibleName("分享拍摄统计")
+        head.addWidget(self.share_btn);box.addLayout(head)
         self.settings=QMenu(self);body=QWidget();controls=QVBoxLayout(body);controls.setContentsMargins(11,10,11,10)
         self.floor=Choice();self.floor.addItems(["出片 ≥ 4 星","出片 = 5 星","出片 ≥ 3 星"])
         self.den=Choice();self.den.addItems(["分母：已评分照片","分母：全部导入照片"])
@@ -178,6 +179,9 @@ class Stats(QWidget):
         for obj in (self.floor,self.den):obj.currentIndexChanged.connect(self.refresh_numbers)
         self.hints.toggled.connect(self.change_hints)
         self.panel_select.currentIndexChanged.connect(self.panel_changed);self.load_panels()
+
+    def share_stats(self):
+        d=ShareDialog(self);d.exec();d.deleteLater()
 
     def choose_rolls(self):
         d=RollPicker(self,self.rolls,self.overview_view["roll_ids"])

@@ -205,6 +205,17 @@ def compute(spec,rolls,photos,threshold=4,all_frames=False,hints=True,score_bins
     return totals,rows
 
 
+def detail_spec(view,prefix):
+    return dict(fresh(),**{key:view[prefix+key] for key in ("dimension","metric","chart")})
+
+
+def detail_results(spec,rolls,photos,policy,camera=None,score_bins=False):
+    if spec["dimension"]!="camera" or camera is None:return compute(spec,rolls,photos,*policy,score_bins=score_bins)
+    rule=dict(field="camera",op="eq" if camera else "empty",value=camera)
+    totals,rows=compute(dict(spec,groups=[dict(join="all",rules=[rule])]),rolls,photos,*policy,score_bins=score_bins)
+    return totals,[r for r in rows if r["key"]==camera]
+
+
 def format_value(metric,value):
     if value is None:return "—"
     if metric=="cost":

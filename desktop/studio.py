@@ -73,6 +73,7 @@ PATHS={
     "ledger":'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h3m3 0h2m-8 4h3m3 0h2"/>',
     "calendar":'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 4h3m3 0h3"/>',
     "reset":'<path d="M4 10a8 8 0 1 1 1.8 7.4M4 4v6h6"/>',
+    "share":'<path d="M12 15V3m-4 4 4-4 4 4M7 10H5v11h14V10h-2"/>',
     "arrow":'<path d="M4 12h15m-6-6 6 6-6 6"/>',
     "back":'<path d="M20 12H5m6 6-6-6 6-6"/>',
     "chevron":'<path d="m9 5 7 7-7 7"/>',

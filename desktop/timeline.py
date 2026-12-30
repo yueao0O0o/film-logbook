@@ -126,12 +126,13 @@ class Timeline(QWidget):
         try:self.draw(p)
         finally:p.end()
 
-    def draw(self,p):
+    def draw(self,p,*,dates=True,axis_titles=True):
         c=theme();self.points=[];self.bars=[];self.markers=[]
         if not self.periods:
             textline(p,self.rect(),"当前范围没有可展示的胶卷",c.muted,13,align=CENTER);return
         single=self.step==SINGLE_ROLL
-        edges=self.calendar_edges();left,right=edges[0],edges[-1];top,bottom=27,self.height()-(53 if single else 35)
+        edges=self.calendar_edges();left,right=edges[0],edges[-1]
+        top=27 if axis_titles else 19;bottom=self.height()-((53 if single else 35) if dates else 10)
         if self.start is not None and abs(self.cursor_x-self.start)>5:
             selected=self.brushed_indices(self.start,self.cursor_x)
             if selected:
@@ -145,7 +146,7 @@ class Timeline(QWidget):
             if not enabled:continue
             title="均分 / 星" if is_score else "数量 / "+("张、卷" if len(counts)==2 else "张" if "n" in counts else "卷")
             align=Qt.AlignLeft if is_score else Qt.AlignRight
-            textline(p,QRectF(left-40 if is_score else right-90,0,132,20),title,c.accent if is_score else c.muted,10,align=align|Qt.AlignVCenter)
+            if axis_titles:textline(p,QRectF(left-40 if is_score else right-90,0,132,20),title,c.accent if is_score else c.muted,10,align=align|Qt.AlignVCenter)
             for v in numbers:
                 y=bottom-(bottom-top)*(v-low)/(high-low)
                 p.setPen(QPen(QColor(c.grid),1));p.drawLine(QPointF(left if is_score or not score else right-3,y),QPointF(right,y))
@@ -157,10 +158,10 @@ class Timeline(QWidget):
         for i,g in enumerate(self.periods):
             a,b,title=edges[i],edges[i+1],g.label
             if a-divider>=5:
-                p.setPen(QPen(QColor(c.grid),1));p.drawLine(QPointF(a,top),QPointF(a,bottom+(24 if single else 1)));divider=a
+                p.setPen(QPen(QColor(c.grid),1));p.drawLine(QPointF(a,top),QPointF(a,bottom+(24 if single and dates else 1)));divider=a
             width=min(right-left,self.fontMetrics().horizontalAdvance(title)+9)
             x=min(right-width,max(left,(a+b-width)/2))
-            if x>=label_end+3 and (len(self.periods)==self.dated_count or g.start is None or x+width<=edges[-2]-2):
+            if dates and x>=label_end+3 and (len(self.periods)==self.dated_count or g.start is None or x+width<=edges[-2]-2):
                 textline(p,QRectF(x,bottom+(27 if single else 5),width,21),title,c.ink,11,QFont.DemiBold,CENTER);label_end=x+width
 
         last=None;last_period=None;gap=False;segments=[];annotations=[]
@@ -188,7 +189,7 @@ class Timeline(QWidget):
                     p.fillRect(rect,QColor(ink))
                     self.bars.append((rect,key,tip,r["ids"]))
                     if bw>=23:annotations.append((QRectF(bx-bw/2,rect.top()-18,bw,17),str(value)+("张" if key=="n" else "卷"),ink))
-                if self.layers:
+                if self.layers and dates:
                     band=QRectF(x-slot/2,bottom+3,slot,22);self.markers.append((band,tip,r["ids"]))
                     if single:p.fillRect(QRectF(band.left()+slot*.06,bottom+4,slot*.88,3),QColor(point_color))
                     if single and slot>=19:

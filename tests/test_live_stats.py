@@ -6,9 +6,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
-from PySide6.QtCore import QPoint,Qt,QTimer
+from PySide6.QtCore import QPoint,QSettings,Qt,QTimer
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication,QCalendarWidget,QDateEdit,QLabel,QSpinBox
+from PySide6.QtWidgets import QApplication,QCalendarWidget,QDateEdit,QFileDialog,QLabel,QSpinBox
+from desktop import appearance
+from desktop.stat_report import GroupFigure,MODULES,Report,TimelineFigure,render_report
+from desktop.stat_share import ShareDialog
 from desktop.studio import Choice
 from desktop.stat_controls import ChartSwitch
 from desktop.catalog import Catalog
@@ -65,6 +69,84 @@ class LiveStatsTests(unittest.TestCase):
             self.assertEqual(d.selection(),ids)
             d.reject() if cancel else d.accept()
         self.modal(button,RollPicker,edit)
+
+    def test_share_button_renders_optional_modules_and_saves_the_same_full_size_image(self):
+        s=self.s;dst=Path(self.tmp.name)/"拍摄统计.png";ini=str(Path(self.tmp.name)/"prefs.ini")
+        s.set_range((month_num("2024-07"),)*2)
+        def interact(d):
+            self.assertEqual(d.modules(),[]);first=d.image.copy();self.assertEqual(first.width(),1440)
+            self.assertEqual((d.report.summary["n"],d.report.summary["average"],d.report.cost["count"]),(3,3.5,1))
+            heights=[first.height()]
+            for k in MODULES:
+                QTest.mouseClick(d.choices[k],Qt.LeftButton);heights.append(d.image.height())
+            self.assertTrue(all(b>a for a,b in zip(heights,heights[1:])))
+            full=d.image.copy();d.resize(510,410);self.app.processEvents()
+            self.assertEqual(d.image,full);self.assertLessEqual(d.page.width(),d.scroll.viewport().width())
+            d.copy.click();self.assertEqual(QApplication.clipboard().image(),full)
+            with patch.object(QFileDialog,"exec",return_value=QFileDialog.Rejected):d.save.click()
+            self.assertFalse(dst.exists())
+            with patch.object(QFileDialog,"exec",return_value=QFileDialog.Accepted),patch.object(QFileDialog,"selectedFiles",return_value=[str(dst)]):
+                d.save.click()
+            self.assertTrue(dst.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"));self.assertEqual(QImage(str(dst)),full)
+            d.reject()
+        with patch.object(appearance,"preferences",lambda:QSettings(ini,QSettings.IniFormat)):
+            self.modal(s.share_btn,ShareDialog,interact)
+            again=ShareDialog(s);self.assertEqual(again.modules(),list(MODULES));again.deleteLater()
+        self.assertEqual(s.span,(month_num("2024-07"),)*2);self.assertIs(self.w.pages.currentWidget(),s)
+
+    def test_share_uses_written_scores_visible_groups_and_custom_panel_intersection(self):
+        from desktop.panels import fresh
+        s=self.s;self.lib.stage([11],rating=1)
+        with self.lib.db() as c:c.execute("UPDATE photo SET hier=? WHERE id=11",(json.dumps(["地点|香港","地点|九龙","拍摄机器|尼康|F2"]),))
+        self.w.reload();pid=self.lib.save_panel(None,"香港选片",dict(fresh(),roll_ids=[1,2],dimension="place",chart="pie",
+            groups=[dict(join="all",rules=[dict(field="camera",op="eq",value="尼康|F2")])],hidden_groups={"place":["九龙"]}))
+        s.set_overview(roll_ids=[1,3],month_range=[month_num("2024-07")]*2);s.load_panels(pid)
+        r=Report(s);self.assertEqual((r.title,r.panel_module,r.summary["n"],r.summary["average"]),("香港选片","quantity",1,5))
+        self.assertIn("A 5219",r.scope);self.assertIn("尼康",r.scope)
+        self.assertEqual((r.cost["count"],r.cost["total"]),(1,9300))
+        self.assertEqual([(i["key"],i["value"]) for i in r.charts["quantity"][1]],[("香港",1)])
+        self.assertEqual(list(r.months),[month_num("2024-07")]);self.assertFalse(render_report(r,MODULES).isNull())
+        s.load_panels();s.scores.dimension.setCurrentIndex(s.scores.dimension.findData("camera"))
+        s.scores.camera.setCurrentIndex(s.scores.camera.findData("佳能|AE-1"));s.scores.switch.buttons["line"].click()
+        overview=Report(s);self.assertEqual([v["value"] for v in overview.charts["score"][1]],[2])
+        self.assertEqual(overview.summary["average"],3.5)
+
+    def test_share_distinguishes_unknown_costs_free_empty_rolls_and_no_results(self):
+        s=self.s;rid=self.lib.create_roll("未登记型号");self.w.reload();s.set_overview(roll_ids=[rid])
+        r=Report(s);self.assertEqual((r.amount,r.empty_rolls,r.summary["average"],r.cost["missing"]),("待核价",1,None,1))
+        self.lib.roll_notes(rid,"","","","",costs=(0,0));self.w.reload()
+        self.assertEqual(Report(s).amount,"¥0");s.set_overview(roll_ids=[],layers=[])
+        r=Report(s);self.assertEqual((r.amount,r.empty_rolls,r.cost["count"]),("¥0",0,0))
+        self.assertFalse(render_report(r,MODULES).isNull())
+
+    def test_share_dense_pie_keeps_all_visible_counts_and_does_not_change_totals(self):
+        s=self.s
+        with self.lib.db() as c:
+            c.executemany("INSERT INTO photo(rid,name,hier,flat) VALUES(1,?,?,'[]')",
+                          [(f"{i}.jpg",json.dumps([f"地点|地点{i:02d}","地点|共同"])) for i in range(20)])
+        self.w.reload();s.quantity.dimension.setCurrentIndex(s.quantity.dimension.findData("place"))
+        s.quantity.switch.buttons["pie"].click();s.set_overview(detail_hidden={"place":["广州"]})
+        r=Report(s);fig=GroupFigure(r,"quantity")
+        self.assertEqual(len(fig.rows),fig.LIMIT);self.assertTrue(fig.rows[-1]["label"].startswith("其余"))
+        self.assertEqual(sum(v["value"] for v in fig.rows),sum(v["value"] for v in s.quantity.plot.rows))
+        self.assertGreater(sum(v["value"] for v in fig.rows),r.summary["n"])
+        self.assertEqual(r.summary["n"],26);self.assertFalse(render_report(r,["quantity"]).isNull())
+
+    def test_share_dense_timeline_preserves_weighted_scores_unknown_months_and_screen_grain(self):
+        s=self.s
+        # 36 calendar months are too dense for a portrait sheet; January has three times February's rated frames.
+        with self.lib.db() as c:
+            c.execute("UPDATE roll SET month='2024-01' WHERE id=1")
+            c.execute("UPDATE roll SET month='2024-02' WHERE id=2")
+            c.execute("UPDATE photo SET rating=5 WHERE rid=1")
+            c.execute("UPDATE photo SET rating=CASE WHEN id=21 THEN 1 ELSE 0 END WHERE rid=2")
+            c.execute("INSERT INTO roll(id,name,month,path) VALUES(4,'HP5','2026-12','4')")
+            c.execute("INSERT INTO photo(rid,name,rating,hier,flat) VALUES(4,'late.jpg',4,'[]','[]')")
+        self.w.reload();r=Report(s);figure=TimelineFigure(r);plot=figure.plot
+        self.assertEqual((s.plot.step,plot.step),(1,3));self.assertEqual(figure.note,"按季度汇总")
+        first=plot.periods[0].rows[0];self.assertEqual((first["average"],len(first["ids"]),first["rolls"]),(4,5,2))
+        self.assertEqual(plot.periods[-1].label,"月份未知")
+        self.assertEqual(sum(len(row["ids"]) for period in plot.periods for row in period.rows),r.summary["n"])
 
     def test_overview_scope_intersects_live_tag_ancestors_and_rolls_outside_scope_remain_selectable(self):
         w,s=self.w,self.s;self.assertIn("6 张照片 · 3 卷",s.quantity.summary.text())
