@@ -187,9 +187,11 @@ class LiveStatsTests(unittest.TestCase):
             try:figure.draw(painter)
             finally:painter.end()
         words=[args.args[5] for args in printed.call_args_list]
-        self.assertIn(model,words);self.assertIn("分装电影卷",words);self.assertIn("均分 4.50 星  ·  1 张五星",words)
-        self.assertIn(best.period+"  ·  香港 › 石澳",words)
         self.assertIn("最高分的卷",words);self.assertNotIn("最爱拍的地方",words)
+        # Qt wraps Latin and CJK text at different positions depending on the installed fonts.
+        card="".join(words[words.index("最高分的卷")+1:])
+        expected=f"分装电影卷 {model} {best.period} · 香港 › 石澳 均分 4.50 星 · 1 张五星"
+        self.assertEqual("".join(card.split()),"".join(expected.split()))
         self.assertFalse(any("自定卷名" in v or "张已评" in v for v in words))
         self.assertEqual([call.args[1] for call in badges.call_args_list],[r.highlights.stock.badge,model])
         w.stars.setCurrentIndex(w.stars.findData(4));s.hints.setChecked(False);best=Report(s).highlights.best
