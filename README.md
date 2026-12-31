@@ -13,11 +13,11 @@
 
 ## 拍摄统计示例
 
-同一份示例片库（11 卷、337 张照片）：左图展示每月的拍摄情况和各胶卷型号的张数占比，右图是点「分享」导出的 PNG 长图。点击图片可查看原图。
+同一份示例片库（11 卷、337 张照片）：左图是拍摄统计页，右图是点「分享」导出的 PNG。长图标出最高分胶卷的拍摄月份、地点、均分和五星张数，并列出每种胶卷的数量和分数。点击图片可查看原图。
 
 <p align="center">
-  <a href="docs/images/statistics-overview.png"><img src="docs/images/statistics-overview.png" width="71%" alt="拍摄统计页：2026 年 1 至 6 月各月的均分、照片张数、卷数，以及各胶卷型号的张数占比"></a>
-  <a href="docs/images/statistics-share.png"><img src="docs/images/statistics-share.png" width="26%" alt="分享长图：均分 4.10 星，337 张照片，已计花费 1,170 元，下方展示时间线、数量、分数和花费明细"></a>
+  <a href="docs/images/statistics-overview.png"><img src="docs/images/statistics-overview.png" width="74%" alt="拍摄统计页：2026 年 1 至 6 月各月的均分、照片张数、卷数，以及各胶卷型号的张数占比"></a>
+  <a href="docs/images/statistics-share.png"><img src="docs/images/statistics-share.png" width="23%" alt="分享长图：337 张照片，均分 4.10 星，每张成本 3.47 元；最高分胶卷、均分和卷数时间线、完整型号榜及花费明细"></a>
 </p>
 
 ## 从第一卷开始

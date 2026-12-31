@@ -7,11 +7,11 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PySide6.QtCore import QPoint,QSettings,Qt,QTimer
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage,QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication,QCalendarWidget,QDateEdit,QFileDialog,QLabel,QSpinBox
-from desktop import appearance
-from desktop.stat_report import GroupFigure,MODULES,Report,TimelineFigure,render_report
+from desktop import appearance,stat_report
+from desktop.stat_report import MODULES,Report,StockList,TimelineFigure,render_report
 from desktop.stat_share import ShareDialog
 from desktop.studio import Choice
 from desktop.stat_controls import ChartSwitch
@@ -104,33 +104,106 @@ class LiveStatsTests(unittest.TestCase):
         r=Report(s);self.assertEqual((r.title,r.panel_module,r.summary["n"],r.summary["average"]),("香港选片","quantity",1,5))
         self.assertIn("A 5219",r.scope);self.assertIn("尼康",r.scope)
         self.assertEqual((r.cost["count"],r.cost["total"]),(1,9300))
-        self.assertEqual([(i["key"],i["value"]) for i in r.charts["quantity"][1]],[("香港",1)])
+        self.assertEqual([(i["key"],i["m"]["n"]) for i in r.stock_rows["quantity"]],[(self.w.rollmap[1]["film_model"],1)])
+        best=r.highlights.best
+        self.assertEqual((best.model,best.kind,best.period,best.average,best.five,r.frame_cents),
+                         (self.w.rollmap[1]["film_model"],"分装电影卷","2024-07",5,1,9300))
+        self.assertCountEqual(best.places,["香港","九龙"])  # Two tags on one frame do not count as two five-star photos.
         self.assertEqual(list(r.months),[month_num("2024-07")]);self.assertFalse(render_report(r,MODULES).isNull())
         s.load_panels();s.scores.dimension.setCurrentIndex(s.scores.dimension.findData("camera"))
         s.scores.camera.setCurrentIndex(s.scores.camera.findData("佳能|AE-1"));s.scores.switch.buttons["line"].click()
-        overview=Report(s);self.assertEqual([v["value"] for v in overview.charts["score"][1]],[2])
+        overview=Report(s);self.assertEqual([v["m"]["average"] for v in overview.stock_rows["score"]],[2])
         self.assertEqual(overview.summary["average"],3.5)
 
     def test_share_distinguishes_unknown_costs_free_empty_rolls_and_no_results(self):
         s=self.s;rid=self.lib.create_roll("未登记型号");self.w.reload();s.set_overview(roll_ids=[rid])
         r=Report(s);self.assertEqual((r.amount,r.empty_rolls,r.summary["average"],r.cost["missing"]),("待核价",1,None,1))
+        self.assertIsNone(r.frame_cents);self.assertIsNone(r.highlights.best)
+        self.assertEqual((r.highlights.stock.value,r.highlights.camera.value),("—","—"))
+        self.assertEqual([(i["m"]["n"],i["m"]["rolls"]) for i in r.stock_rows["quantity"]],[(0,1)])
+        self.assertFalse(render_report(r,["quantity","score"]).isNull())
+        with self.lib.db() as db:
+            db.executemany("INSERT INTO photo(rid,name,source_path,hier,flat) VALUES(?,?,?,'[]','[]')",
+                           [(rid,name,str(Path(self.tmp.name)/name)) for name in ("a.jpg","b.jpg")])
+        self.lib.roll_notes(rid,"","","","",costs=(101,None));self.w.reload();r=Report(s)
+        self.assertEqual((r.frame_cents,r.cost["missing"],r.cost["total"]),(51,1,101))  # 0.505 RMB rounds to 0.51.
+        self.assertEqual((r.stock_rows["score"][0]["m"]["average"],r.highlights.stock.value),(None,"—"))
         self.lib.roll_notes(rid,"","","","",costs=(0,0));self.w.reload()
-        self.assertEqual(Report(s).amount,"¥0");s.set_overview(roll_ids=[],layers=[])
+        self.assertEqual((Report(s).amount,Report(s).frame_cents),("¥0",0));s.set_overview(roll_ids=[],layers=[])
         r=Report(s);self.assertEqual((r.amount,r.empty_rolls,r.cost["count"]),("¥0",0,0))
         self.assertFalse(render_report(r,MODULES).isNull())
 
-    def test_share_dense_pie_keeps_all_visible_counts_and_does_not_change_totals(self):
-        s=self.s
+    def test_share_lists_every_model_including_unrated_and_preserves_full_names(self):
+        s=self.s;long_name="独立实验型号 🎞️ "+("特殊涂层 / "*12)+"最后一段"
+        expected={}
         with self.lib.db() as c:
-            c.executemany("INSERT INTO photo(rid,name,hier,flat) VALUES(1,?,?,'[]')",
-                          [(f"{i}.jpg",json.dumps([f"地点|地点{i:02d}","地点|共同"])) for i in range(20)])
-        self.w.reload();s.quantity.dimension.setCurrentIndex(s.quantity.dimension.findData("place"))
-        s.quantity.switch.buttons["pie"].click();s.set_overview(detail_hidden={"place":["广州"]})
-        r=Report(s);fig=GroupFigure(r,"quantity")
-        self.assertEqual(len(fig.rows),fig.LIMIT);self.assertTrue(fig.rows[-1]["label"].startswith("其余"))
-        self.assertEqual(sum(v["value"] for v in fig.rows),sum(v["value"] for v in s.quantity.plot.rows))
-        self.assertGreater(sum(v["value"] for v in fig.rows),r.summary["n"])
-        self.assertEqual(r.summary["n"],26);self.assertFalse(render_report(r,["quantity"]).isNull())
+            for i in range(16):
+                rid=i+10;model=long_name if i==15 else f"实验型号 {i:02d}";expected[model]=i+1
+                c.execute("INSERT INTO roll(id,name,path) VALUES(?,?,?)",(rid,f"卷 {rid}",str(Path(self.tmp.name)/str(rid))))
+                c.execute("INSERT INTO roll_display(rid,model_override) VALUES(?,?)",(rid,model))
+                c.executemany("INSERT INTO photo(rid,name,rating,hier,flat) VALUES(?,?,?,'[]','[]')",
+                              [(rid,f"{n}.jpg",0 if i==15 else (i%5+1)) for n in range(i+1)])
+        self.w.reload();s.set_overview(roll_ids=list(range(10,26)));s.quantity.switch.buttons["pie"].click()
+        s.set_overview(detail_hidden={"model":[long_name]});s.set_overview(score_hidden={"model":[long_name]})
+        r=Report(s);qty=StockList(r,"quantity");score=StockList(r,"score")
+        self.assertEqual(len(qty.rows),16);self.assertEqual(len(score.rows),16)
+        self.assertEqual({v["key"]:v["m"]["n"] for v in qty.rows},expected)
+        self.assertEqual([v["m"]["n"] for v in qty.rows],list(range(16,0,-1)))
+        self.assertEqual((score.rows[-1]["key"],score.rows[-1]["m"]["average"]),(long_name,None))
+        self.assertEqual({v["key"] for v in score.rows},set(expected))
+        avgs=[v["m"]["average"] for v in score.rows[:-1]];self.assertEqual(avgs,sorted(avgs,reverse=True))
+        lines,y,h=qty.layout[0];self.assertGreater(len(lines),1);self.assertTrue(lines[-1].endswith("最后一段"))
+        self.assertLessEqual(y+h,qty.layout[1][1]);self.assertFalse(render_report(r,["quantity","score"]).isNull())
+
+    def test_share_highlights_distinguish_stock_and_single_roll_and_use_tagged_places_and_shooting_cameras(self):
+        with self.lib.db() as c:
+            c.execute("UPDATE roll SET shooting_camera='Rolleiflex',device='哈苏 X5'")
+            c.execute("UPDATE photo SET hier=? WHERE id IN (11,13)",(json.dumps(["地点|香港","地点|香港|石澳","相机|Leica","相机|Leica|M6"]),))
+            c.execute("UPDATE photo SET hier=? WHERE id=22",(json.dumps(["地点|香港|石澳","相机|Leica|M6"]),))
+        self.lib.stage([11],["地点|仅在草稿中"],rating=1);self.w.reload()
+        r=Report(self.s);stock,best,camera=r.highlights
+        self.assertEqual(stock.badge,self.w.rollmap[1]["film_model"]);self.assertEqual(stock.detail,"5 张 · 2 卷")
+        self.assertEqual((best.model,best.period,best.average,best.five),(self.w.rollmap[2]["film_model"],"2024-08",4.5,1))
+        self.assertCountEqual(best.places,["上海","香港|石澳"])
+        self.assertEqual((camera.value,camera.detail),("Leica › M6","3 张照片"))
+        with self.lib.db() as c:c.execute("UPDATE photo SET hier='[]' WHERE rid=3")
+        self.w.reload();self.s.set_overview(roll_ids=[3]);r=Report(self.s)
+        self.assertEqual((r.highlights.best.places,r.highlights.camera.value),((),"Rolleiflex"))
+
+    def test_share_best_roll_prints_metadata_and_written_fives_in_scope_instead_of_a_display_name(self):
+        w,s=self.w,self.s
+        with self.lib.db() as c:
+            c.execute("UPDATE roll SET name='202408-202409 5207除碳',display_name='自定卷名',month='' WHERE id=2")
+            c.execute("UPDATE photo SET hier=? WHERE id=21",(json.dumps(["地点|香港","地点|香港|石澳"]),))
+        self.lib.stage([21],["地点|草稿地点"],rating=5)
+        w.reload();s.set_overview(roll_ids=[2])
+        r=Report(s);model=w.rollmap[2]["film_model"];best=r.highlights.best
+        self.assertEqual((best.model,best.kind,best.average,best.five),(model,"分装电影卷",4.5,1))
+        self.assertEqual(best.period,"2024-08 至 2024-09（目录推测）")
+        self.assertCountEqual(best.places,["香港|石澳"])
+        with patch.object(stat_report,"text",wraps=stat_report.text) as printed,patch.object(stat_report,"draw_badge",wraps=stat_report.draw_badge) as badges:
+            figure=stat_report.OverviewFigure(r);image=QImage(720,figure.height,QImage.Format_RGB32)
+            painter=QPainter(image)
+            try:figure.draw(painter)
+            finally:painter.end()
+        words=[args.args[5] for args in printed.call_args_list]
+        self.assertIn(model,words);self.assertIn("分装电影卷",words);self.assertIn("均分 4.50 星  ·  1 张五星",words)
+        self.assertIn(best.period+"  ·  香港 › 石澳",words)
+        self.assertIn("最高分的卷",words);self.assertNotIn("最爱拍的地方",words)
+        self.assertFalse(any("自定卷名" in v or "张已评" in v for v in words))
+        self.assertEqual([call.args[1] for call in badges.call_args_list],[r.highlights.stock.badge,model])
+        w.stars.setCurrentIndex(w.stars.findData(4));s.hints.setChecked(False);best=Report(s).highlights.best
+        self.assertEqual((best.period,best.places,best.average,best.five),("",("香港|石澳",),4,0))
+
+    def test_share_timeline_uses_one_roll_axis_and_a_numeric_photo_row(self):
+        s=self.s;s.set_range((month_num("2024-07"),month_num("2024-09")))
+        r=Report(s);fig=TimelineFigure(r)
+        self.assertEqual([(b.photos,b.rolls,b.average) for b in fig.bins],[(3,1,3.5),(2,1,4.5),(0,0,None)])
+        self.assertEqual(fig.plot.layers,{"rolls","average"});self.assertTrue(fig.photo_numbers and fig.scores and fig.volumes)
+        self.assertEqual(fig.number_rows,[("卷数",[1,1,0]),("张数",[3,2,0])])
+        s.set_overview(layers=["n"]);r=Report(s);just_counts=TimelineFigure(r)
+        self.assertTrue(just_counts.photo_numbers);self.assertFalse(just_counts.scores or just_counts.volumes)
+        self.assertFalse(render_report(r,[]).isNull())
 
     def test_share_dense_timeline_preserves_weighted_scores_unknown_months_and_screen_grain(self):
         s=self.s
